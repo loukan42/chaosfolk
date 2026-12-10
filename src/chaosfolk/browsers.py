@@ -12,6 +12,7 @@ the journey does not hold or cannot be replayed in the reference).
 """
 import argparse
 import asyncio
+import contextlib
 import re
 import sys
 from datetime import datetime
@@ -214,10 +215,8 @@ async def passe(opts):
                     afficher(ligne, moteurs)
         finally:
             for navigateur in ouverts.values():
-                try:
+                with contextlib.suppress(Exception):
                     await navigateur.close()
-                except Exception:
-                    pass
     cible = sortie / NOM_FICHIER
     engine.ecrire_json(cible, resultat)
     total = sum(len(ligne["ecarts"]) for ligne in resultat["lignes"])
