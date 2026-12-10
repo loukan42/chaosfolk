@@ -43,6 +43,7 @@ import sys
 import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 ICI = Path(__file__).resolve().parent
@@ -504,7 +505,10 @@ def duree_ms(texte):
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(ms|s|min|h|j|d)?\s*", str(texte))
     if not m:
         raise ValueError(f"durée illisible : {texte}")
-    n, unite = float(m.group(1)), (m.group(2) or "s")
+    if len(m.group(1)) > 20:  # keeps the Decimal product exact (28 significant digits)
+        raise ValueError(f"durée trop longue : {texte}")
+    # Decimal, not float: "1.005s" is exactly 1005 ms, like "1005ms".
+    n, unite = Decimal(m.group(1)), (m.group(2) or "s")
     return int(n * {"ms": 1, "s": 1000, "min": 60000, "h": 3600000, "j": 86400000, "d": 86400000}[unite])
 
 

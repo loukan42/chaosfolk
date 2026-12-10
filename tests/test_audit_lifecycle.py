@@ -20,18 +20,23 @@ from chaosfolk.audit_session import Session
 def test_external_runner_reaps_descendants_even_after_parent_exit(tmp_path, finish):
     pid_file = tmp_path / "child.pid"
     script = tmp_path / "runner.py"
-    script.write_text("import json,os,subprocess,sys,time\nfrom pathlib import Path\n"
+    # The runner records the child's PID with its creation time: Windows reuses PIDs quickly, so a bare PID read
+    # after the child was killed can name an unrelated process.
+    script.write_text("import json,os,subprocess,sys,time\nfrom pathlib import Path\nimport psutil\n"
         "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'])\n"
-        f"Path({str(pid_file)!r}).write_text(str(child.pid))\n"
+        f"Path({str(pid_file)!r}).write_text(json.dumps([child.pid, psutil.Process(child.pid).create_time()]))\n"
         "Path(os.environ['CHAOSFOLK_RESULT_PATH']).write_text(json.dumps({'tests':1,'failures':0,'errors':0,'skipped':0}))\n"
         + ("time.sleep(30)\n" if finish == "timeout" else "time.sleep(.1)\n")
         + ("sys.exit(7)\n" if finish == "error" else ""), encoding="utf-8")
     child = None
     try:
         result = integrations.run_external("appium", sys.executable, script, timeout=2)
+        pid, created = json.loads(pid_file.read_text())
         try:
-            child = psutil.Process(int(pid_file.read_text()))
-            assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+            candidate = psutil.Process(pid)
+            if candidate.create_time() == created:
+                child = candidate
+                assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
         except psutil.NoSuchProcess:
             pass
         assert result["status"] == ("passed" if finish == "normal" else "error")

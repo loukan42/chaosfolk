@@ -36,7 +36,7 @@ def origin(url):
     parts = urlsplit(url)
     if parts.scheme not in {'http', 'https'} or not parts.hostname or parts.username or parts.password:
         raise ValueError('Use an HTTP(S) address without embedded credentials')
-    port = parts.port or (443 if parts.scheme == 'https' else 80)
+    port = parts.port if parts.port is not None else (443 if parts.scheme == 'https' else 80)
     host = parts.hostname.lower()
     return f'{parts.scheme}://{("[" + host + "]") if ":" in host else host}:{port}'
 
