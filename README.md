@@ -260,6 +260,7 @@ or an explicitly configured integration. Country-dependent values cover 15 count
 <tr><td>Independent users and coordinated users with separate roles on shared records</td><td align="center">✓</td></tr>
 <tr><td>Desktop, laptop, tablet and mobile viewport/input emulation</td><td align="center">✓</td></tr>
 <tr><td>Chromium, Firefox and WebKit scenario replays (installed browser engines)</td><td align="center">✓</td></tr>
+<tr><td>Users spread across Chromium, Firefox and WebKit, and one journey compared step by step in each browser</td><td align="center">✓</td></tr>
 <tr><td>Pixel differences against reviewed screenshot baselines (optional visual extra)</td><td align="center">✓</td></tr>
 <tr><th colspan="2" align="left">PERFORMANCE SIGNALS AND OPTIONAL INTEGRATIONS</th></tr>
 <tr><td>Observed responsiveness and delays during user journeys</td><td align="center">✓</td></tr>
@@ -610,7 +611,8 @@ chaosfolk regression run qa/scenarios/*.json --output qa-results
 The first command writes a plain Playwright test for your repository. The
 second replays saved scenarios in CI and writes JUnit results: exit code 1 is a
 product failure, 2 means the run itself cannot be trusted. Visual comparison
-and Firefox and WebKit are covered in [regression tests and CI](docs/regression.md).
+is covered in [regression tests and CI](docs/regression.md). Firefox and WebKit, with users
+spread across engines and a step-by-step comparison, are in [docs/browsers.md](docs/browsers.md).
 
 Other commands:
 
