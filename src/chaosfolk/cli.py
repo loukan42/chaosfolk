@@ -7,9 +7,12 @@ from . import __version__
 EXTENSIONS = {"regression": "regression", "planning": "planning", "integrations": "integrations",
               "mcp": "mcp_server", "visual": "visual", "privacy": "privacy", "usage": "usage",
               "benchmark": "benchmark", "chaos": "chaos", "audit-run": "audit_session"}
+# Commands whose module only exposes main(argv); they run without the engine and let their errors through.
+LIGHT_COMMANDS = {"demo": "demo_runner", "plan": "budgets", "probe": "probe", "themes": "themes", "checks": "checks",
+                  "setup": "install"}
 # Other commands answered here, before the engine. With EXTENSIONS they are the commands a simulated user
 # can never run: user.py refuses them, and a test checks that this list stays complete.
-DIRECT_COMMANDS = {"demo", "plan", "probe", "themes", "checks", "setup", "install-browser", "campaign", "map"}
+DIRECT_COMMANDS = set(LIGHT_COMMANDS) | {"install-browser", "campaign", "map"}
 
 
 def main(argv=None):
@@ -20,11 +23,10 @@ def main(argv=None):
             return 2
         os.environ["CHAOSFOLK_HOME"] = os.path.abspath(args[1])
         args = args[2:]
-    extensions = EXTENSIONS
-    if args and args[0] in extensions:
-        import importlib
+    import importlib
+    if args and args[0] in EXTENSIONS:
         try:
-            module = importlib.import_module(f".{extensions[args[0]]}", __package__)
+            module = importlib.import_module(f".{EXTENSIONS[args[0]]}", __package__)
             return module.main(args[1:])
         except (OSError, ValueError, RuntimeError) as error:
             print(f"chaosfolk {args[0]}: {error}", file=sys.stderr)
@@ -34,24 +36,8 @@ def main(argv=None):
     if args == ["--version"]:
         print(f"chaosfolk {__version__}")
         return 0
-    if args and args[0] == "demo":
-        from .demo_runner import main as demo
-        return demo(args[1:])
-    if args and args[0] == "plan":
-        from .budgets import main as show_plan
-        return show_plan(args[1:])
-    if args and args[0] == "probe":
-        from .probe import main as probe
-        return probe(args[1:])
-    if args and args[0] == "themes":
-        from .themes import main as list_themes
-        return list_themes(args[1:])
-    if args and args[0] == "checks":
-        from .checks import main as list_checks
-        return list_checks(args[1:])
-    if args and args[0] == "setup":
-        from .install import main as setup
-        return setup(args[1:])
+    if args and args[0] in LIGHT_COMMANDS:
+        return importlib.import_module(f".{LIGHT_COMMANDS[args[0]]}", __package__).main(args[1:])
     if args and args[0] == "install-browser":
         # Use the engine's own interpreter so pipx, uv tool and venv installs all get the matching browser.
         allowed = {"--with-deps", "--force", "--dry-run"}
