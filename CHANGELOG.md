@@ -10,6 +10,11 @@ Each entry explains what the change helps you do and gives an example.
 
 ### Added
 
+- Check the code's implicit invariants. [docs/invariants.md](docs/invariants.md) lists 50
+  invariants (seeded draws, balanced check assignment, bounds, verdicts, identifiers, paths,
+  origins, JSON round trips, SQLite admission, redaction) with a proof, an exhaustive check or a
+  Hypothesis search in `tests/test_invariants.py`. Eight counterexamples are reproduced as strict
+  expected failures, for example `duree_ms("1.005s")` returning 1004 ms.
 - Cover the business journey before the random users. [docs/journey.md](docs/journey.md) maps
   the steps and modes of a multi-step journey and plays a matrix with directed testers: straight
   journeys, switching mode after and in the middle of a step, finishing in one mode and validating
