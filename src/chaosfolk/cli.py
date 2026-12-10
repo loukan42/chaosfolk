@@ -6,7 +6,7 @@ from . import __version__
 
 EXTENSIONS = {"regression": "regression", "planning": "planning", "integrations": "integrations",
               "mcp": "mcp_server", "visual": "visual", "privacy": "privacy", "usage": "usage",
-              "benchmark": "benchmark", "chaos": "chaos", "audit-run": "audit_session"}
+              "benchmark": "benchmark", "chaos": "chaos", "audit-run": "audit_session", "browsers": "browsers"}
 # Commands whose module only exposes main(argv); they run without the engine and let their errors through.
 LIGHT_COMMANDS = {"demo": "demo_runner", "plan": "budgets", "probe": "probe", "themes": "themes", "checks": "checks",
                   "setup": "install"}
@@ -40,14 +40,18 @@ def main(argv=None):
         return importlib.import_module(f".{LIGHT_COMMANDS[args[0]]}", __package__).main(args[1:])
     if args and args[0] == "install-browser":
         # Use the engine's own interpreter so pipx, uv tool and venv installs all get the matching browser.
+        # No name installs Chromium only; firefox and webkit serve the multi-browser pass (chaosfolk browsers).
         allowed = {"--with-deps", "--force", "--dry-run"}
-        unknown = [flag for flag in args[1:] if flag not in allowed]
+        engines = ("chromium", "firefox", "webkit")
+        unknown = [arg for arg in args[1:] if arg not in allowed and arg not in engines]
         if unknown:
-            print(f"chaosfolk install-browser accepts only {', '.join(sorted(allowed))}", file=sys.stderr)
+            print(f"chaosfolk install-browser accepts {', '.join(engines)} and {', '.join(sorted(allowed))}", file=sys.stderr)
             return 2
+        chosen = [arg for arg in args[1:] if arg in engines] or ["chromium"]
+        flags = [arg for arg in args[1:] if arg in allowed]
         import subprocess
         # -P: without it, "-m" looks for playwright in the current folder first, that is in the tested project.
-        return subprocess.call([sys.executable, "-P", "-m", "playwright", "install", "chromium", *args[1:]])  # nosec B603 # fixed Playwright command; extra flags are an allowlist checked above
+        return subprocess.call([sys.executable, "-P", "-m", "playwright", "install", *dict.fromkeys(chosen), *flags])  # nosec B603 # fixed Playwright command; engine names and flags are an allowlist checked above
     from . import engine
     from pathlib import Path
     engine.FICHIER_ACTIF = Path(os.environ.get("CHAOSFOLK_HOME", str(Path.home() / ".chaosfolk"))) / "active.json"

@@ -166,3 +166,17 @@ def tirer_horde(escouade, nombre, objectifs, graine, application, metiers=None, 
     if fault_types is not None:
         tirage["fault_types"] = sorted(selected)
     return personas, tirage
+
+
+def repartir_navigateurs(personas, tirage, navigateurs, graine):
+    """Répartit les humains tirés entre les navigateurs, à parts égales, dans un ordre tiré de la graine.
+    Le générateur est à part : sans --browsers, le reste du tirage ne change pas pour une même graine."""
+    rng = random.Random(f"{graine}-navigateurs")  # nosec B311 # seeded, reproducible browser assignment; not used for secrets
+    ordre = list(navigateurs)
+    rng.shuffle(ordre)
+    choix = [ordre[i % len(ordre)] for i in range(len(personas["humains"]))]
+    rng.shuffle(choix)
+    for fiche, navigateur in zip(personas["humains"], choix):
+        fiche["navigateur"] = navigateur
+    tirage["navigateurs"] = {fiche["id"]: fiche["navigateur"] for fiche in personas["humains"]}
+    return personas, tirage

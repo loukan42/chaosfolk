@@ -19,7 +19,8 @@ with the coordinator. Load only the guide needed for the current task.
 | Reproduce a candidate or verify a fix | [docs/replay.md](docs/replay.md); use [docs/campaigns.md](docs/campaigns.md) to select recorded findings |
 | Existing report | Open it; use `report` if regeneration is needed. Do not explore again. |
 | Test a change or pull request | [docs/planning.md](docs/planning.md); show proposed journeys and reasons, keeping the whole-app option |
-| Export a proven test, run a CI gate, compare visuals or browser engines | [docs/regression.md](docs/regression.md) |
+| Export a proven test, run a CI gate or compare visuals | [docs/regression.md](docs/regression.md) |
+| Test in Firefox and WebKit as well as Chromium | [docs/browsers.md](docs/browsers.md) |
 | Field validation, persistence, account comparison or page inspection | [docs/checks.md](docs/checks.md) |
 | Select injected faults | [docs/faults.md](docs/faults.md) |
 | Share a report, enforce host usage limits or use mailbox/file/axe/k6/Appium/MCP tools | [docs/integrations.md](docs/integrations.md) |
