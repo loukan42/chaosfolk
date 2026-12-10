@@ -51,8 +51,8 @@ folder name is left alone and reported.
 `uv tool install git+https://github.com/loukan42/chaosfolk.git`, followed by
 `chaosfolk setup`, give the same result. If you install into a virtual
 environment instead, the agent's shell must activate it or call its Python with
-`-m chaosfolk`. `install-browser` always downloads Chromium for the Python that
-runs the engine.
+`-m chaosfolk`. `install-browser` downloads Chromium, or the engines you name (`firefox`,
+`webkit`), for the Python that runs the engine.
 
 The [Skills CLI](https://github.com/vercel-labs/skills) can install the skill
 alone, for the agents it supports:

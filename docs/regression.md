@@ -86,7 +86,8 @@ test app: keep test data synthetic.
 `--browser`) `firefox` or `webkit`. Install them first with
 `python -m playwright install firefox webkit`. An explicit engine never falls back
 to Chromium: if it cannot start, the result is an error (exit code 2). WebKit is
-not Safari on a real device.
+not Safari on a real device. To spread users across engines or compare one journey in
+each, see [docs/browsers.md](browsers.md).
 
 ## Visual comparison
 

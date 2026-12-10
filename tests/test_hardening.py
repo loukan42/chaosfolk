@@ -235,10 +235,11 @@ def test_setup_skips_a_link_to_another_skill(tmp_path):
     assert "something-else" in (other / "SKILL.md").read_text(encoding="utf-8")
 
 
-def test_install_browser_accepts_known_flags_only(capsys):
+def test_install_browser_accepts_known_engines_and_flags_only(capsys):
     assert cli_main(["install-browser", "--help"]) == 2
     assert cli_main(["install-browser", "--with-deps", "--chromium-channel"]) == 2
-    assert "accepts only" in capsys.readouterr().err
+    assert "chromium, firefox, webkit" in capsys.readouterr().err
+    assert cli_main(["install-browser", "opera"]) == 2
 
 
 def test_visual_compare_refuses_large_images_before_decoding(tmp_path, monkeypatch):

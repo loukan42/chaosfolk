@@ -15,6 +15,17 @@ Each entry explains what the change helps you do and gives an example.
   origins, JSON round trips, SQLite admission, redaction) with a proof, an exhaustive check or a
   Hypothesis search in `tests/test_invariants.py`. Eight counterexamples are reproduced as strict
   expected failures, for example `duree_ms("1.005s")` returning 1004 ms.
+- Test in Firefox and WebKit as well as Chromium. [docs/browsers.md](docs/browsers.md):
+  `draw --browsers chromium,firefox,webkit` spreads the users across engines in equal parts (same seed,
+  same draw without the option), a user's file can set `navigateur`, and `chaosfolk browsers p01.json
+  --devices desktop,mobile` replays a journey in each browser with a screenshot and an overflow
+  measurement after every step, then lists what differs from the first browser: verdict, JavaScript
+  error, layout. The report gets a **Browsers** section. `extract` keeps the browser a user played in,
+  and `replay` and `regression export` reuse it, so a defect seen in Firefox is replayed in Firefox.
+  `install-browser` accepts `firefox` and `webkit`, and `check` lists the three engines. Firefox
+  refuses `is_mobile`, so it keeps the size, touch and pixel density of a device, and the phone user
+  agent follows the engine. Release notes: [English](docs/release-notes/multi-browser.en.md) and
+  [French](docs/release-notes/multi-browser.fr.md).
 - Cover the business journey before the random users. [docs/journey.md](docs/journey.md) maps
   the steps and modes of a multi-step journey and plays a matrix with directed testers: straight
   journeys, switching mode after and in the middle of a step, finishing in one mode and validating
