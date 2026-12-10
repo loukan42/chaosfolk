@@ -41,7 +41,7 @@ import re
 import socket
 import sys
 import time
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -818,7 +818,6 @@ class Monde:
         self.apres = []                   # pannes instantanées déjà appliquées (identifiants)
         self.globales = []                # pannes qui touchent tout le monde (application arrêtée)
         self.route_posee = False
-        self.quota = False
         self.quota_init = None            # script d'initialisation de storage-full, à retirer à la fin
         self.horloge = False
         # boîtes du navigateur (alert, confirm, prompt, beforeunload)
@@ -1122,7 +1121,6 @@ class Monde:
             await borne(self.ctx.set_offline(True))
         elif t == "storage-full":
             self.pannes.append(panne)
-            self.quota = True
             if self.quota_init is None:
                 # le drapeau est posé avant le script de chaque nouvelle page (reload, tab new)
                 self.quota_init = await borne(self.ctx.add_init_script(script="window.__hordeQuota = true;"))
@@ -1159,7 +1157,6 @@ class Monde:
         if t == "offline" and not any(x["type"] == "offline" for x in self.pannes):
             await borne(self.ctx.set_offline(False))
         if t == "storage-full" and not any(x["type"] == "storage-full" for x in self.pannes):
-            self.quota = False
             if self.quota_init is not None:
                 init, self.quota_init = self.quota_init, None
                 with suppress(Exception):
@@ -1972,25 +1969,37 @@ class Horde:
                 m.releasing = False
             return {"ok": True, "texte": f"Browser released for {hid}; storage state saved in {target.as_posix()}."}
 
-    async def inspecter(self, req):
-        m = self.humains.get(req["h"])
+    @asynccontextmanager
+    async def page_lisible(self, hid):
+        """Verrou d'un humain dont l'onglet peut être lu. Produit (humain, refus) ; refus est None si la page est libre."""
+        m = self.humains.get(hid)
         if m is None:
-            return {"ok": False, "texte": f"humain inconnu : {req['h']}"}
-        verrou = self.verrous[req["h"]]
+            yield None, {"ok": False, "texte": f"humain inconnu : {hid}"}
+            return
+        verrou = self.verrous[hid]
         try:
             await asyncio.wait_for(verrou.acquire(), DELAI_LECTURE)
         except asyncio.TimeoutError:
-            return {"ok": False, "texte": "l'humain est occupé (un geste est en cours)"}
+            yield None, {"ok": False, "texte": "l'humain est occupé (un geste est en cours)"}
+            return
         try:
             if m.closed:
-                return {"ok": False, "texte": "This user's browser was released; use trace or replay for recorded evidence."}
-            if m.dialogue is not None:
-                return {"ok": False, "texte": "une boîte du navigateur est ouverte"}
-            if m.page is None:
-                return {"ok": False, "texte": "aucun onglet ouvert"}
-            resultat = await borne(m.page.evaluate(req["js"]), DELAI_LECTURE)
+                refus = "This user's browser was released; use trace or replay for recorded evidence."
+            elif m.dialogue is not None:
+                refus = "une boîte du navigateur est ouverte"
+            elif m.page is None:
+                refus = "aucun onglet ouvert"
+            else:
+                refus = None
+            yield m, refus and {"ok": False, "texte": refus}
         finally:
             verrou.release()
+
+    async def inspecter(self, req):
+        async with self.page_lisible(req["h"]) as (m, refus):
+            if refus:
+                return refus
+            resultat = await borne(m.page.evaluate(req["js"]), DELAI_LECTURE)
         return {"ok": True, "texte": json.dumps(resultat, ensure_ascii=False, indent=1)[:20000]}
 
     async def auditer(self, req):
@@ -1999,21 +2008,9 @@ class Horde:
             refusal = self.audit_session.gate(consume=True)
             if refusal:
                 return {"ok": False, "texte": refusal}
-        m = self.humains.get(req["h"])
-        if m is None:
-            return {"ok": False, "texte": f"humain inconnu : {req['h']}"}
-        verrou = self.verrous[req["h"]]
-        try:
-            await asyncio.wait_for(verrou.acquire(), DELAI_LECTURE)
-        except asyncio.TimeoutError:
-            return {"ok": False, "texte": "l'humain est occupé (un geste est en cours)"}
-        try:
-            if m.closed:
-                return {"ok": False, "texte": "This user's browser was released; use trace or replay for recorded evidence."}
-            if m.dialogue is not None:
-                return {"ok": False, "texte": "une boîte du navigateur est ouverte"}
-            if m.page is None:
-                return {"ok": False, "texte": "aucun onglet ouvert"}
+        async with self.page_lisible(req["h"]) as (m, refus):
+            if refus:
+                return refus
             from chaosfolk import audit
             try:
                 nom = audit.validate_name(req.get("nom"))
@@ -2022,8 +2019,6 @@ class Horde:
                 return {"ok": False, "texte": str(erreur)}
             resultat = await audit.audit_world(m, viewports, bool(req.get("clavier")),
                                             Path(self.dossier) / "audits", nom)
-        finally:
-            verrou.release()
         return {"ok": True, "texte": resultat}
 
     # -- humains --

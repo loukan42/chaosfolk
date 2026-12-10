@@ -19,7 +19,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 CATALOGUE = Path(__file__).resolve().parent / "checks.json"
-SELECTIONS = ("auto", "all", "none")
 VALUES_PER_CLASS = {"valid": 4, "invalid": 3}
 PERSONAL_KINDS = {"email", "phone", "first-name", "last-name", "full-name", "address", "city", "postal-code",
                   "birth-date", "country"}

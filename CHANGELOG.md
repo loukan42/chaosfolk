@@ -93,6 +93,11 @@ Each entry explains what the change helps you do and gives an example.
   `launch` checks for the session every 50 ms instead of 500 ms (1.3 s → 0.85 s), and form-field
   classification compiles the catalogue once (9x faster per field). Output is unchanged
   ([#49](https://github.com/loukan42/chaosfolk/issues/49)).
+- Remove code nothing used: `checks.SELECTIONS`, the write-only `Monde.quota` flag and
+  `scripts/inspect_report.py`, which no document referenced and which failed on the current demo
+  report. `inspect` and `audit` now share one user-lock and page-state check, and engine-free
+  commands are dispatched from a single table, which also keeps the list of commands refused to
+  simulated users complete ([#50](https://github.com/loukan42/chaosfolk/issues/50)).
 - The command in a user's sheet is now `python -P -m chaosfolk.user --key KEY h01 look` instead of
   `chaosfolk h01 look`. Run `sheets` again after upgrading; `humans` prints each user's command.
   The coordinator, with the leader token set, can still run `chaosfolk e0 look`. A user's `goto`
