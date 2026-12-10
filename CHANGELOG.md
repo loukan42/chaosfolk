@@ -87,6 +87,12 @@ Each entry explains what the change helps you do and gives an example.
 
 ### Changed
 
+- Get answers faster from the leader commands. Each call now builds only the subcommand it runs,
+  and `analyze`, `trace`, `extract` and `report` no longer load the browser engine: on Windows,
+  `chaosfolk analyze --folder` drops from 243 ms to 112 ms and `report` from 269 ms to 140 ms.
+  `launch` checks for the session every 50 ms instead of 500 ms (1.3 s → 0.85 s), and form-field
+  classification compiles the catalogue once (9x faster per field). Output is unchanged
+  ([#49](https://github.com/loukan42/chaosfolk/issues/49)).
 - The command in a user's sheet is now `python -P -m chaosfolk.user --key KEY h01 look` instead of
   `chaosfolk h01 look`. Run `sheets` again after upgrading; `humans` prints each user's command.
   The coordinator, with the leader token set, can still run `chaosfolk e0 look`. A user's `goto`
@@ -125,6 +131,13 @@ Each entry explains what the change helps you do and gives an example.
 - `chaosfolk check` reports a missing or out-of-range `psutil` and prints the
   command that installs it, so `launch` no longer fails later with
   `No module named 'psutil'` ([#37](https://github.com/loukan42/chaosfolk/issues/37)).
+- `chaosfolk probe` no longer counts a visit as complete when the page sends a
+  write just before or after `load` ([#45](https://github.com/loukan42/chaosfolk/issues/45)).
+  It used to judge the visit as soon as `load` fired, while the refused request
+  was still in the read-only relay, so a page whose script posts on load could be
+  reported `ok` with a median timing. The probe and the axe adapter now let the
+  page's requests settle (up to 3 seconds for the network to go idle) before
+  deciding; the reported timing still stops at `load`.
 - Use English labels in the README's product-audit GIF and still image. The
   recording script applies the translations on each run and verifies the saved
   test selection and limits. Release notes:

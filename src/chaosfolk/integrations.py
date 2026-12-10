@@ -209,6 +209,44 @@ async def fulfill_read_only(route, permitted, timeout=30):
     return reason
 
 
+class ReadOnlyGuard:
+    """Context route handler that records refused requests until they have all settled.
+
+    A request the page starts before ``load`` can still be in this handler when
+    ``goto`` returns; judging the visit at that moment would miss a refused write.
+    """
+
+    def __init__(self, permitted, timeout, limit=10):
+        self.permitted, self.timeout, self.limit = permitted, timeout, limit
+        self.requests = 0
+        self.reasons = []
+        self._inflight = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
+
+    async def __call__(self, route):
+        self._inflight += 1
+        self._idle.clear()
+        try:
+            reason = await fulfill_read_only(route, self.permitted, self.timeout)
+            if reason:
+                self.requests += 1
+                if reason not in self.reasons and len(self.reasons) < self.limit:
+                    self.reasons.append(reason)
+        finally:
+            self._inflight -= 1
+            if not self._inflight:
+                self._idle.set()
+
+    async def settle(self, page, idle_ms=3000):
+        """Wait, within bounds, for the page's pending requests to reach a verdict."""
+        if idle_ms > 0:  # Playwright reads a zero timeout as "wait forever".
+            with suppress(Exception):
+                await page.wait_for_load_state('networkidle', timeout=idle_ms)
+        with suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._idle.wait(), timeout=self.timeout + 1)
+
+
 async def axe_audit(url, script, allow=(), timeout=30):
     """Run a trusted local axe-core bundle; never load a CDN automatically."""
     target = allowed_origin(url, allow)
@@ -217,17 +255,11 @@ async def axe_audit(url, script, allow=(), timeout=30):
     if not 1 <= timeout <= 120:
         raise ValueError('Timeout must be between 1 and 120 seconds')
     from playwright.async_api import async_playwright
-    blocked = {'requests': 0, 'reasons': []}
+    guard = ReadOnlyGuard(permitted, timeout)
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=True)
         try:
             context = await browser.new_context(service_workers='block', accept_downloads=False)
-            async def guard(route):
-                reason = await fulfill_read_only(route, permitted, timeout)
-                if reason:
-                    blocked['requests'] += 1
-                    if reason not in blocked['reasons'] and len(blocked['reasons']) < 10:
-                        blocked['reasons'].append(reason)
             await context.route('**/*', guard)
             await context.route_web_socket('**/*', lambda ws: ws.close())
             page = await context.new_page()
@@ -235,9 +267,10 @@ async def axe_audit(url, script, allow=(), timeout=30):
             try:
                 response = await page.goto(url, wait_until='load')
             except Exception:
-                if blocked['requests']:
-                    return {'adapter': 'axe', 'status': 'inconclusive', 'blocked_requests': blocked['requests'],
-                            'reasons': blocked['reasons'], 'script_sha256': hashlib.sha256(source.encode()).hexdigest()}
+                await guard.settle(page, idle_ms=0)
+                if guard.requests:
+                    return {'adapter': 'axe', 'status': 'inconclusive', 'blocked_requests': guard.requests,
+                            'reasons': guard.reasons, 'script_sha256': hashlib.sha256(source.encode()).hexdigest()}
                 raise
             if response is None or response.status >= 400:
                 raise ValueError('Target did not load successfully')
@@ -253,10 +286,11 @@ async def axe_audit(url, script, allow=(), timeout=30):
             }'''), timeout=timeout)
             if not isinstance(result, dict) or not isinstance(result.get('violations'), list):
                 raise ValueError('Unexpected axe result')
+            await guard.settle(page)
             result.update({'adapter': 'axe', 'status': 'failed' if result['violations'] else
-                           'inconclusive' if blocked['requests'] or result.get('incomplete') else 'passed',
-                           'blocked_requests': blocked['requests'], 'script_sha256': hashlib.sha256(source.encode()).hexdigest(),
-                           'blocked_reasons': blocked['reasons'],
+                           'inconclusive' if guard.requests or result.get('incomplete') else 'passed',
+                           'blocked_requests': guard.requests, 'script_sha256': hashlib.sha256(source.encode()).hexdigest(),
+                           'blocked_reasons': guard.reasons,
                            'scope': 'Automated checks for this page state; not an accessibility conformance audit.'})
             return result
         finally:
