@@ -12,7 +12,6 @@ import itertools
 import json
 import math
 from pathlib import Path
-import sys
 import threading
 
 from hypothesis import HealthCheck, assume, example, given, settings, strategies as st
@@ -173,7 +172,6 @@ def test_integer_durations_are_exact(amount, unit):
     assert engine.duree_ms(f"{amount}{unit}") == amount * UNITS[unit]
 
 
-@pytest.mark.xfail(strict=True, reason="BUG-1: duree_ms truncates the binary float product (1.005s -> 1004 ms)")
 @QUICK
 @given(st.integers(0, 10**4), st.integers(0, 999))
 @example(1, 5)
@@ -183,7 +181,6 @@ def test_decimal_seconds_agree_with_milliseconds(whole, thousandths):
     assert engine.duree_ms(text + "s") == engine.duree_ms(f"{int(Decimal(text) * 1000)}ms")
 
 
-@pytest.mark.xfail(strict=True, reason="BUG-2: duree_ms raises OverflowError instead of ValueError for huge amounts")
 def test_duration_parser_only_raises_value_error():
     """INV-B3: duree_ms either returns an int or raises ValueError (the error callers report to the user)."""
     with pytest.raises(ValueError):
@@ -490,7 +487,6 @@ def test_adding_a_finding_never_raises_the_score(findings, extra, properties, me
         assert after <= before
 
 
-@pytest.mark.xfail(strict=True, reason="BUG-3: the after-fix projection can be lower than the actual score")
 @QUICK
 @given(st.lists(FINDING, max_size=4), st.lists(PROPERTY, max_size=4), METRICS)
 @example([{"gravite": "mineur", "statut": "observé", "qualification": "defect", "expected_basis": "spec",
@@ -522,15 +518,18 @@ def test_identifier_validators_accept_only_portable_names(value):
         assert all(c.isascii() and (c.isalnum() or c in "._-") for c in accepted)
 
 
-@pytest.mark.xfail(sys.platform in ("win32", "darwin"), strict=True,
-                   reason="BUG-4: distinct project names share one folder on case-insensitive or dot-trimming file systems")
-def test_distinct_project_names_get_distinct_folders(tmp_path, monkeypatch):
-    """INV-U3: two different accepted project names never resolve to the same project folder."""
+def test_distinct_project_names_never_share_a_folder(tmp_path, monkeypatch):
+    """INV-U3: two different project names never silently resolve to the same project folder: a name that only
+    differs by case from an existing project is refused, and a trailing dot (dropped by Windows) is refused."""
     monkeypatch.setattr(engine, "FICHIER_ACTIF", tmp_path / "state" / "active.json")
-    pairs = [("shop", "Shop")] + ([("shop", "shop.")] if sys.platform == "win32" else [])
-    for first, second in pairs:
-        assert campaigns.project_name(first) != campaigns.project_name(second)
-        assert not campaigns.project_dir(first).samefile(campaigns.project_dir(second))
+    first = campaigns.project_dir("shop")
+    with pytest.raises(ValueError, match="only by case"):
+        campaigns.project_dir("Shop")
+    with pytest.raises(ValueError):
+        campaigns.project_name("shop.")
+    assert campaigns.project_dir("shop") == first
+    other = campaigns.project_dir("shop.v2")
+    assert not other.samefile(first)
 
 
 @QUICK
@@ -666,7 +665,6 @@ def test_allowed_origin_requires_loopback_or_explicit_permission(url, allow):
     assert loopback or target in allowed
 
 
-@pytest.mark.xfail(strict=True, reason="BUG-5: origin() maps an explicit port 0 to the scheme's default port")
 def test_origin_keeps_the_explicit_port():
     """INV-O2: two URLs with different explicit ports never share an origin."""
     assert integrations.origin("http://example.com:0/") != integrations.origin("http://example.com:80/")

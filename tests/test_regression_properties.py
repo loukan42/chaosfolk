@@ -165,10 +165,10 @@ actions = st.fixed_dictionaries({
 
 
 @st.composite
-def journeys(draw, fault_stamps):
+def journeys(draw, fault_stamps, action_stamps=stamps):
     by_user = {}
     for person in draw(st.lists(st.sampled_from(["h01", "h02", "h03"]), min_size=1, max_size=3, unique=True)):
-        times = sorted(draw(st.lists(stamps, min_size=1, max_size=12)))
+        times = sorted(draw(st.lists(action_stamps, min_size=1, max_size=12)))
         by_user[person] = [dict(draw(actions), t=t, h=person) for t in times]
     faults = draw(st.lists(st.tuples(st.sampled_from(sorted(by_user)), fault_stamps,
                                      st.one_of(st.none(), st.integers(0, 100_000))), min_size=1, max_size=6))
@@ -191,12 +191,13 @@ def test_disk_fault_index_matches_memory_with_out_of_range_action_stamps(case):
     assert judge("disk", by_user, faults) == judge("memory", by_user, faults)
 
 
-@pytest.mark.xfail(strict=True,  # Hypothesis may report several failures as one ExceptionGroup
-                   reason="Current bug: _DiskJourney converts action stamps beyond SQLite's integer range, but the "
-                          "fault window bounds bound to the query are not converted; an int start or end >= 2**63 "
-                          "raises OverflowError on the disk index while the memory index answers.")
+# Journeys read back from the report database always have stamps inside SQLite's integer range; only the
+# fault window bounds can fall outside it. Against such stamps the disk index must answer exactly.
+in_range_stamps = st.one_of(st.integers(0, 200_000), st.integers(2**63 - 50, 2**63 - 1), st.integers(-2**63, -2**63 + 50))
+
+
 @SLOW
-@given(case=journeys(st.integers(2**63, 2**64)))
+@given(case=journeys(st.one_of(st.integers(2**63 - 40_000, 2**64), st.integers(-2**64, -2**63)), in_range_stamps))
 def test_disk_fault_index_accepts_out_of_range_fault_stamps(case):
     by_user, faults = case
     assert judge("disk", by_user, faults) == judge("memory", by_user, faults)

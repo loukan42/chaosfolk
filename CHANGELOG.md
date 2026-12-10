@@ -122,6 +122,11 @@ Each entry explains what the change helps you do and gives an example.
 
 ### Fixed
 
+- Durations, scores, project names and origins behave at the edges ([#52](https://github.com/loukan42/chaosfolk/issues/52)). `1.005s` is now 1005 ms like `1005ms`, and an
+  absurdly long duration is refused with the usual message instead of crashing. The score projected
+  after fixing can no longer be lower than the current score. A project named `Shop` when `shop`
+  exists, or `shop.`, is refused instead of silently sharing its memory on Windows and macOS. Port 0
+  is no longer read as port 80, and fault windows far beyond the run no longer crash the report.
 - Simulated users can upload through a button that hides its real file input,
   such as a Mantine `FileButton` ([#37](https://github.com/loukan42/chaosfolk/issues/37)).
   `chaosfolk h01 upload r14 uploads/contract.pdf` on an "Import" button now

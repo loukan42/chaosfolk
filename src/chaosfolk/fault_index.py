@@ -4,6 +4,14 @@ from bisect import bisect_left
 import sqlite3
 
 
+def _sqlite_number(value):
+    """Integers beyond SQLite's 64-bit range become floats: ordering is kept instead of failing.
+    Against stamps inside that range (every journey read back from the report database) it stays exact."""
+    if isinstance(value, int) and not -2**63 <= value < 2**63:
+        return float(value)
+    return value
+
+
 class _Journey:
     def __init__(self):
         self.first = self.last = self.recovery = None
@@ -64,10 +72,7 @@ class _DiskJourney(_Journey):
             for action in actions:
                 self.observe(action)
                 bad = action.get("action") == "giveup" or action.get("action") == "flag" and is_blocking(action.get("gravite"))
-                stamp = action["t"]
-                if isinstance(stamp, int) and not -2**63 <= stamp < 2**63:
-                    stamp = float(stamp)  # beyond SQLite integers: keep ordering instead of failing
-                yield identifier, stamp, bad
+                yield identifier, _sqlite_number(action["t"]), bad
 
         self.db.executemany("INSERT INTO actions(person,stamp,bad) VALUES (?,?,?)", rows())
 
@@ -75,13 +80,13 @@ class _DiskJourney(_Journey):
         if instant:
             row = self.db.execute("""SELECT MAX(bad) FROM
                 (SELECT bad FROM actions WHERE person=? AND stamp>=? ORDER BY stamp,seq LIMIT 10)""",
-                                  (self.identifier, start)).fetchone()
+                                  (self.identifier, _sqlite_number(start))).fetchone()
         else:
             sql = "SELECT 1 FROM actions WHERE person=? AND bad=1 AND stamp>=?"
-            values = [self.identifier, start]
+            values = [self.identifier, _sqlite_number(start)]
             if end is not None:
                 sql += " AND stamp<=?"
-                values.append(end + 30000)
+                values.append(_sqlite_number(end + 30000))
             row = self.db.execute(sql + " LIMIT 1", values).fetchone()
         return bool(row and row[0])
 

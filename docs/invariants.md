@@ -41,8 +41,8 @@ Proofs:
 | ID | Invariant | Status | Test |
 |---|---|---|---|
 | INV-B1 | `duree_ms("<int><unit>")` equals the amount times the unit factor, exactly. | property-tested | `test_integer_durations_are_exact` |
-| INV-B2 | `"X.YYYs"` and the same amount written in `ms` give the same number of milliseconds. | **counterexample** (BUG-1) | `test_decimal_seconds_agree_with_milliseconds` |
-| INV-B3 | `duree_ms` returns an int or raises `ValueError`. | **counterexample** (BUG-2) | `test_duration_parser_only_raises_value_error` |
+| INV-B2 | `"X.YYYs"` and the same amount written in `ms` give the same number of milliseconds. | property-tested (BUG-1 fixed in [#52](https://github.com/loukan42/chaosfolk/issues/52)) | `test_decimal_seconds_agree_with_milliseconds` |
+| INV-B3 | `duree_ms` returns an int or raises `ValueError`. | proved by the length bound (BUG-2 fixed in [#52](https://github.com/loukan42/chaosfolk/issues/52)) | `test_duration_parser_only_raises_value_error` |
 | INV-B4 | `lire_attente_max` returns `ATTENTE_MAX` for `None`, otherwise a finite value in `[1, ATTENTE_MAX_PLAFOND]`. It rejects booleans, NaN and infinities. | proved + property-tested | `test_wait_budget_is_bounded` |
 | INV-B5 | Budget presets increase from low to high, and `max_user_actions = users * actions_per_user`. | exhaustive | `test_budget_presets_are_ordered_and_consistent` |
 | INV-B6 | Accepted viewports are at most 8 pairs within `[100, 9999]`. | property-tested | `test_viewports_are_bounded` |
@@ -79,7 +79,7 @@ what the sequential model in INV-A1 assumes.
 | INV-V6 | Trial counts satisfy `failures <= valid <= requested`, and the matrix status agrees with them. | property-tested | `test_matrix_summary_is_consistent_with_its_counts` |
 | INV-V7 | The score is `None` or an integer in `[0, cap]`, and `level` is `None` exactly when the note is. | proved + property-tested | `test_score_is_bounded_and_capped` |
 | INV-V8 | With the same journal and properties, adding a finding never raises the score. | proved + property-tested | `test_adding_a_finding_never_raises_the_score` |
-| INV-V9 | The after-fix projection is never lower than the current score. | **counterexample** (BUG-3) | `test_projected_fix_never_lowers_the_score` |
+| INV-V9 | The after-fix projection is never lower than the current score. | property-tested (BUG-3 fixed in [#52](https://github.com/loukan42/chaosfolk/issues/52)) | `test_projected_fix_never_lowers_the_score` |
 
 Proofs:
 
@@ -94,7 +94,7 @@ Proofs:
 | ID | Invariant | Status | Test |
 |---|---|---|---|
 | INV-U2 | Accepted persona ids, audit names and project names are 1–64 portable characters starting with an ASCII alphanumeric, never `.` or `..`. | property-tested | `test_identifier_validators_accept_only_portable_names` |
-| INV-U3 | Distinct accepted project names get distinct project folders. | **counterexample** on Windows and macOS (BUG-4) | `test_distinct_project_names_get_distinct_folders` |
+| INV-U3 | Distinct project names never silently share a project folder: a name differing from an existing project only by case, or ending with a dot, is refused. | tested (BUG-4 fixed in [#52](https://github.com/loukan42/chaosfolk/issues/52)) | `test_distinct_project_names_never_share_a_folder` |
 | INV-U4 | `fingerprint_filename` is injective up to SHA-256 collisions and returns lowercase hex only. | proved + property-tested | `test_fingerprint_filenames_are_injective_and_safe` |
 | INV-U5 | `audit.slug` returns 1–60 characters of `[A-Za-z0-9-]`. | proved + property-tested | `test_slug_is_a_short_safe_filename` |
 | INV-U6 | Per-user keys derived from one session key are deterministic, 32 hex digits and pairwise distinct. | property-tested (distinctness assumes no HMAC-SHA-256 prefix collision) | `test_user_keys_are_distinct_per_user` |
@@ -122,7 +122,7 @@ the check.
 | ID | Invariant | Status | Test |
 |---|---|---|---|
 | INV-O1 | `allowed_origin` accepts a URL only when its host is loopback (or `localhost`) or its origin is in the explicit allow list. `origin()` is idempotent. | proved + property-tested | `test_allowed_origin_requires_loopback_or_explicit_permission` |
-| INV-O2 | Two URLs with different explicit ports never share an origin. | **counterexample** (BUG-5) | `test_origin_keeps_the_explicit_port` |
+| INV-O2 | Two URLs with different explicit ports never share an origin. | tested (BUG-5 fixed in [#52](https://github.com/loukan42/chaosfolk/issues/52)) | `test_origin_keeps_the_explicit_port` |
 | INV-O3 | `fulfill_read_only` fulfills a request exactly when it is a `GET`/`HEAD` to a permitted origin and the response is not a redirect. Every other request is aborted with a reason. Every fetched response is disposed. | property-tested (fake route) | `test_read_only_guard_fulfills_only_authorized_non_redirect_reads` |
 | INV-O4 | `adresse_http(..., meme_origine=True)` returns only HTTP(S) URLs whose scheme and authority equal the application's. | property-tested | `test_same_origin_navigation_stays_on_the_application` |
 
@@ -147,32 +147,32 @@ the check.
 
 ## Counterexamples
 
-None of these is fixed in this change. Each one is reproduced by a strict xfail test.
+These were found by the tests above. BUG-1 to BUG-5 are fixed in #52 and their tests now pass; the entries keep the original analysis.
 
-**BUG-1: `duree_ms` truncates a binary float.** `duree_ms("1.005s")` returns `1004`,
+**BUG-1 (fixed, #52): `duree_ms` truncated a binary float.** `duree_ms("1.005s")` returns `1004`,
 but `duree_ms("1005ms")` returns `1005`. The cause is `int(1.005 * 1000)`, which
 truncates `1004.9999999999999`. Parsing with `Decimal`, or rounding instead of
 truncating, would fix it.
 
-**BUG-2: `duree_ms` can raise `OverflowError`.** `duree_ms("9" * 400 + "s")` raises
+**BUG-2 (fixed, #52): `duree_ms` could raise `OverflowError`.** `duree_ms("9" * 400 + "s")` raises
 `OverflowError: cannot convert float infinity to integer`. Callers expect the
 `ValueError` used for every other unreadable duration.
 
-**BUG-3: the after-fix projection can lower the score.** Take one minor finding,
+**BUG-3 (fixed, #52): the after-fix projection could lower the score.** Take one minor finding,
 qualified as a defect with a basis, reproduced 3/3 with no condition, and one
 untested property linked to it. With full journeys, the note is 97 and
 `after_fix.note` is 95. The projection marks linked properties as `fixed`, which
 weighs 0.8. That adds a properties pillar below the current average. A linked
 property that already passed (1.0) also drops to 0.8 (98 → 95).
 
-**BUG-4: distinct project names can share a folder.** `project_name` accepts
+**BUG-4 (fixed, #52): distinct project names could share a folder.** `project_name` accepts
 `shop` and `Shop`, and on Windows also `shop` and `shop.`. On case-insensitive
 file systems (Windows, macOS by default), and on Windows where trailing dots are
 trimmed, `project_dir` returns the same folder for both. Two projects then share
 campaign memory and chaos policies. The test is an expected failure only on
 Windows and macOS.
 
-**BUG-5: `origin()` treats port 0 as the default port.**
+**BUG-5 (fixed, #52): `origin()` treated port 0 as the default port.**
 `origin("http://example.com:0/")` returns `http://example.com:80`, because
 `parts.port or default` treats port 0 as missing. The impact is low: browsers
 refuse port 0, and the guard sees browser-normalized URLs. But port 0 and port 80
