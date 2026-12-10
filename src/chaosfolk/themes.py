@@ -10,7 +10,7 @@ THEMES = {
     "resilience": {"label": "Resilience", "focus": "Observe whether inputs and state survive authorized fault conditions; compare treatment and control replays.", "method": "authorized fault injection and control replay"},
     "security": {"label": "Security observations", "focus": "Observe exposed secrets or unsafe UI behavior only within the authorized test account and scope, such as sign-in or reset messages that reveal whether an account exists, or HTML-looking input rendered as markup. Do not attempt unauthorized access or destructive payloads.", "method": "passive UI review and optional header observations; dedicated security testing remains separate"},
     "performance": {"label": "Performance signals", "focus": "Observe delays and responsiveness during journeys. Do not infer capacity from one user.", "method": "agent observations and optional bounded local concurrency probe"},
-    "compatibility": {"label": "Web compatibility", "focus": "Check the assigned viewport and input mode for clipped content or blocked controls; record which device and browser were tested.", "method": "Chromium contexts with desktop, tablet and mobile viewport emulation, and chaosfolk audit viewport sweeps"},
+    "compatibility": {"label": "Web compatibility", "focus": "Check the assigned viewport and input mode for clipped content or blocked controls; record which device and browser were tested.", "method": "users spread across Chromium, Firefox and WebKit (draw --browsers), the journey replayed in each (chaosfolk browsers), desktop, tablet and mobile viewport emulation, and chaosfolk audit viewport sweeps"},
 }
 
 
