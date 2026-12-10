@@ -122,6 +122,12 @@ Each entry explains what the change helps you do and gives an example.
 
 ### Fixed
 
+- Keep more private values out of shared reports. `chaosfolk privacy` now redacts names and
+  emails used as keys (a per-user tally keyed by `Alice Martin` becomes `[redacted]`, a second one
+  `[redacted]#2`), secret fields inside JSON logged as text (`{"password": "..."}`, also when escaped
+  inside another string), and credentials after a `;` (`?x=1;sig=...`, `theme=dark;password=...`).
+  Redacting an already redacted copy no longer appends a `]` each time
+  ([#51](https://github.com/loukan42/chaosfolk/issues/51)).
 - Simulated users can upload through a button that hides its real file input,
   such as a Mantine `FileButton` ([#37](https://github.com/loukan42/chaosfolk/issues/37)).
   `chaosfolk h01 upload r14 uploads/contract.pdf` on an "Import" button now
