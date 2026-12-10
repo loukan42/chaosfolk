@@ -10,6 +10,16 @@ Each entry explains what the change helps you do and gives an example.
 
 ### Added
 
+- Check the code's implicit invariants. [docs/invariants.md](docs/invariants.md) lists 50
+  invariants (seeded draws, balanced check assignment, bounds, verdicts, identifiers, paths,
+  origins, JSON round trips, SQLite admission, redaction) with a proof, an exhaustive check or a
+  Hypothesis search in `tests/test_invariants.py`. Eight counterexamples are reproduced as strict
+  expected failures, for example `duree_ms("1.005s")` returning 1004 ms
+  ([#48](https://github.com/loukan42/chaosfolk/issues/48)).
+- Keep fixed bugs fixed. `tests/test_regression_properties.py` turns 30 past fixes (redaction,
+  journal separators, map merges, export refusal, replay verdicts, report escaping…) into Hypothesis
+  properties; most fail on the code before their fix. Two current bugs are reproduced as strict
+  expected failures ([#48](https://github.com/loukan42/chaosfolk/issues/48)).
 - Test in Firefox and WebKit as well as Chromium. [docs/browsers.md](docs/browsers.md):
   `draw --browsers chromium,firefox,webkit` spreads the users across engines in equal parts (same seed,
   same draw without the option), a user's file can set `navigateur`, and `chaosfolk browsers p01.json
@@ -77,6 +87,12 @@ Each entry explains what the change helps you do and gives an example.
 
 ### Changed
 
+- Get answers faster from the leader commands. Each call now builds only the subcommand it runs,
+  and `analyze`, `trace`, `extract` and `report` no longer load the browser engine: on Windows,
+  `chaosfolk analyze --folder` drops from 243 ms to 112 ms and `report` from 269 ms to 140 ms.
+  `launch` checks for the session every 50 ms instead of 500 ms (1.3 s → 0.85 s), and form-field
+  classification compiles the catalogue once (9x faster per field). Output is unchanged
+  ([#49](https://github.com/loukan42/chaosfolk/issues/49)).
 - Remove code nothing used: `checks.SELECTIONS`, the write-only `Monde.quota` flag and
   `scripts/inspect_report.py`, which no document referenced and which failed on the current demo
   report. `inspect` and `audit` now share one user-lock and page-state check, and engine-free
@@ -114,6 +130,13 @@ Each entry explains what the change helps you do and gives an example.
 - `chaosfolk check` reports a missing or out-of-range `psutil` and prints the
   command that installs it, so `launch` no longer fails later with
   `No module named 'psutil'` ([#37](https://github.com/loukan42/chaosfolk/issues/37)).
+- `chaosfolk probe` no longer counts a visit as complete when the page sends a
+  write just before or after `load` ([#45](https://github.com/loukan42/chaosfolk/issues/45)).
+  It used to judge the visit as soon as `load` fired, while the refused request
+  was still in the read-only relay, so a page whose script posts on load could be
+  reported `ok` with a median timing. The probe and the axe adapter now let the
+  page's requests settle (up to 3 seconds for the network to go idle) before
+  deciding; the reported timing still stops at `load`.
 - Use English labels in the README's product-audit GIF and still image. The
   recording script applies the translations on each run and verifies the saved
   test selection and limits. Release notes:

@@ -14,6 +14,7 @@ import re
 import sqlite3
 import unicodedata
 from datetime import date, timedelta
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -94,10 +95,17 @@ def normalize(text):
     return " ".join(re.findall(r"[a-z0-9]+", text))
 
 
+@lru_cache(maxsize=2048)
+def _keyword_pattern(keyword):
+    """Word count and whole-word pattern of a catalog keyword, normalized once instead of once per field."""
+    keyword = normalize(keyword)
+    return (len(keyword.split()), re.compile(rf"(?:^| ){re.escape(keyword)}(?: |$)")) if keyword else (0, None)
+
+
 def _match_length(keyword, words):
     """Number of words of `keyword` if it appears as whole words in `words`, else 0."""
-    keyword = normalize(keyword)
-    return len(keyword.split()) if keyword and re.search(rf"(?:^| ){re.escape(keyword)}(?: |$)", words) else 0
+    length, pattern = _keyword_pattern(keyword)
+    return length if pattern is not None and pattern.search(words) else 0
 
 
 def classify(field, catalog=None):

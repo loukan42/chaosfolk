@@ -42,7 +42,7 @@ def origin(url):
 async def run(args, folder):
     from playwright.async_api import async_playwright
     from . import engine
-    from .integrations import fulfill_read_only, origin as guarded_origin
+    from .integrations import ReadOnlyGuard, origin as guarded_origin
     engine.charger_moteur()
     permitted = {guarded_origin(local_url(args.url))}
     attempts = []
@@ -52,14 +52,10 @@ async def run(args, folder):
             async def visit(round_number, client):
                 context = await browser.new_context(service_workers="block", accept_downloads=False)
                 errors = []
-                blocked = []
+                guard = ReadOnlyGuard(permitted, timeout=15)
+                blocked = guard.reasons
                 try:
-                    async def route(request_route):
-                        reason = await fulfill_read_only(request_route, permitted, timeout=15)
-                        if reason and reason not in blocked and len(blocked) < 10:
-                            blocked.append(reason)
-
-                    await context.route("**/*", route)
+                    await context.route("**/*", guard)
                     await context.route_web_socket("**/*", lambda ws: ws.close())
                     page = await context.new_page()
                     page.on("pageerror", lambda error: errors.append(str(error)[:300]))
@@ -67,11 +63,8 @@ async def run(args, folder):
                     response = await page.goto(args.url, wait_until="load", timeout=15000)
                     elapsed_ms = round((time.perf_counter() - start) * 1000)
                     status = response.status if response else None
-                    outcome = "ok" if status is not None and status < 400 else "http-error"
-                    if blocked:
-                        outcome = "inconclusive"
                     evidence = {"round": round_number, "client": client, "elapsed_ms": elapsed_ms,
-                                "http_status": status, "outcome": outcome, "page_errors": errors,
+                                "http_status": status, "outcome": None, "page_errors": errors,
                                 "blocked_reasons": blocked}
                     if round_number == 1 and client == 1 and response:
                         headers = await response.all_headers()
@@ -90,6 +83,11 @@ async def run(args, folder):
                         }""")
                         await page.screenshot(path=str(folder / "screen.png"))
                         evidence["screenshot"] = "screen.png"
+                    # A write the page sent before or just after `load` may still be in the
+                    # guard: judge the visit once those requests have settled.
+                    await guard.settle(page)
+                    evidence["outcome"] = ("inconclusive" if blocked else
+                                           "ok" if status is not None and status < 400 else "http-error")
                     return evidence
                 except Exception as error:
                     return {"round": round_number, "client": client, "outcome": "inconclusive",
