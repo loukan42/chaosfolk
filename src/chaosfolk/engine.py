@@ -85,8 +85,8 @@ COMMANDES_CHEF = {
 # serveur.json n'obtient rien en lançant la commande sans elle
 COMMANDES_RESERVEES = {"stop", "fault", "faults", "fault-end", "inspect", "save-state", "humans", "audit", "chaos-control",
                        "release"}
-COMMANDES_LOURDES = {"check", "launch", "start", "serve", "stop-app", "analyze", "trace", "extract", "replay", "report",
-                     "vary", "compare"}
+# analyze, trace, extract et report ne lisent que des fichiers : ils n'ont pas besoin du moteur (asyncio...)
+COMMANDES_LOURDES = {"check", "launch", "start", "serve", "stop-app", "replay", "vary", "compare"}
 # "draw" ne charge que tirage.py ; "drawn-faults" et "sheets" n'ont besoin que du client
 GESTES = {
     "goto", "click", "type", "select", "tick", "key", "hover", "scroll",
@@ -2914,6 +2914,7 @@ def analyser(dossier):
 
 
 def _analyser(dossier, evts):
+    from urllib.parse import urlparse  # analyze ne charge pas le moteur
     personas = lire_personas(dossier)
     actions, maximum, par_humain, summaries = 0, 0, {}, {}
     for e in evts:
@@ -3849,7 +3850,7 @@ def commande_demarrer(opts):
             return 0
         if processus.poll() is not None:
             break
-        time.sleep(0.5)
+        time.sleep(0.05)  # serveur.json apparaît d'un coup (écriture atomique) : un sondage fin ne coûte qu'une lecture
     print("la horde n'a pas démarré, voir " + (dossier / "serveur.log").as_posix())
     with suppress(Exception):
         print((dossier / "serveur.log").read_text(encoding="utf-8", errors="replace")[-2000:])
@@ -4185,6 +4186,7 @@ def commande_trace(opts):
 
 def ligne_trace(e, dossier):
     """Une ligne de trace pour un geste (ou un refus du garde-fou), None pour les autres événements."""
+    from urllib.parse import urlparse  # trace ne charge pas le moteur
     def court(texte, n=90):
         texte = re.sub(r"\s+", " ", str(texte or "")).strip()
         return texte if len(texte) <= n else texte[:n - 3] + "..."
@@ -4442,18 +4444,30 @@ def positive_int(value):
     return number
 
 
-def construire_parseur():
-    """Analyse des commandes du chef d'orchestre : une sous-commande par commande."""
+class _SousCommandeIgnoree:
+    """Remplace une sous-commande non demandée : chaque appel (add_argument, groupe...) est sans effet."""
+    def __getattr__(self, _nom):
+        return lambda *args, **kwargs: self
+
+
+def construire_parseur(seule=None):
+    """Analyse des commandes du chef d'orchestre : une sous-commande par commande.
+    Avec `seule`, seule cette sous-commande est construite : son analyse, son aide et ses erreurs sont
+    identiques (chaque sous-commande a son propre prog), sans payer la construction des autres."""
     parseur = argparse.ArgumentParser(prog="chaosfolk", epilog=
         "Additional commands (COMMAND --help): browsers, chaos, regression, planning, visual, privacy, usage, benchmark, integrations, mcp.")
     sous = parseur.add_subparsers(dest="commande", required=True)
+    ignoree = _SousCommandeIgnoree()
+    voulue = lambda *noms: seule is None or seule in noms
 
     def commande(nom, fonction, parents=()):
+        if not voulue(nom):
+            return ignoree
         sp = sous.add_parser(nom, parents=list(parents), prog=f"chaosfolk {nom}")
         sp.set_defaults(fn=fonction)
         return sp
 
-    lancement = argparse.ArgumentParser(add_help=False)
+    lancement = argparse.ArgumentParser(add_help=False) if voulue("launch", "start", "serve") else ignoree
     lancement.add_argument("--url", required=True)
     lancement.add_argument("--folder", dest="dossier")
     lancement.add_argument("--app-command", dest="app_commande")
@@ -4572,15 +4586,18 @@ def construire_parseur():
     p.add_argument("--output", dest="sortie", help="dossier des résultats (par défaut : reproductions/ à côté du scénario)")
     p.add_argument("--visible", action="store_true")
     p.add_argument("--channel", dest="canal")
-    from chaosfolk import qa
-    p = commande("fields", qa.command_fields)
+    # qa et audit coûtent leur import : seulement pour les commandes qui s'en servent
+    if voulue("fields", "vary", "compare"):
+        from chaosfolk import qa
+    if voulue("audit"):
+        from chaosfolk import audit
+    p = commande("fields", qa.command_fields if voulue("fields") else None)
     p.add_argument("humain", help="user whose current tab is analysed, usually the scout e0")
     p.add_argument("--save", help="add this page to a fields.json file (draw reads <folder>/fields.json)")
     p.add_argument("--json", action="store_true")
-    from chaosfolk import audit
-    p = commande("audit", audit.command_audit)
+    p = commande("audit", audit.command_audit if voulue("audit") else None)
     p.add_argument("humain", help="user whose current tab is audited, usually the scout e0")
-    p.add_argument("--viewports", default=audit.DEFAULT_VIEWPORTS,
+    p.add_argument("--viewports", default=audit.DEFAULT_VIEWPORTS if voulue("audit") else None,
                    help="comma-separated WIDTHxHEIGHT sizes checked one after the other; the tab is restored afterwards")
     p.add_argument("--keyboard", action="store_true", help="also tab through the page to check reachability and focus")
     p.add_argument("--name", dest="nom", help="file name for the audit evidence (default: from the page address)")
@@ -4625,6 +4642,16 @@ def construire_parseur():
     return parseur
 
 
+def analyser_commande(argv):
+    """parse_args d'une commande du chef, en ne construisant que sa sous-commande.
+    Des arguments en trop sont refusés par le parseur de premier niveau, dont l'usage liste toutes les
+    commandes : on reprend alors l'analyse complète pour garder exactement le même message."""
+    opts, reste = construire_parseur(argv[0]).parse_known_args(argv)
+    if reste:
+        return construire_parseur().parse_args(argv)
+    return opts
+
+
 def apply_level(opts, argv):
     """Fill a selected preset while preserving explicitly provided count and budget."""
     if not getattr(opts, "level", None):
@@ -4652,7 +4679,7 @@ def principal(argv=None):
         return commande_humain(argv)
     if argv[0] in COMMANDES_LOURDES:
         charger_moteur()
-    opts = construire_parseur().parse_args(argv)
+    opts = analyser_commande(argv)
     apply_level(opts, argv)
     opts.brut = argv[1:]
     try:

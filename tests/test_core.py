@@ -253,6 +253,24 @@ def test_invalid_execution_budgets_fail_at_argument_parsing(args):
     assert result.value.code == 2
 
 
+@pytest.mark.parametrize("command", sorted(engine.COMMANDES_CHEF))
+def test_single_command_parser_matches_the_full_parser(command, capsys):
+    """principal builds only the requested subcommand; results, help and errors must not change."""
+    def outcome(parse, argv):
+        try:
+            result = vars(parse(argv))
+            result.pop("fn")
+        except SystemExit as stop:
+            result = ("exit", stop.code)
+        return result, capsys.readouterr()
+
+    full = engine.construire_parseur()
+    for rest in ([], ["--help"], ["--bogus"], ["a", "b", "c", "d"], ["--url", "http://a", "--folder", "f"],
+                 ["--folder", "f"], ["e0", "--json"], ["s.json", "--times", "0"], ["offline", "--humans", "h01"]):
+        argv = [command, *rest]
+        assert outcome(engine.analyser_commande, argv) == outcome(full.parse_args, argv), argv
+
+
 def test_report_escapes_script_terminators(tmp_path):
     payload = "</script><script>globalThis.injection=1</script>"
     engine.ecrire_json(tmp_path / "personas.json", {"humains": []})
