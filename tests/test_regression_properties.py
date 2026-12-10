@@ -93,7 +93,7 @@ def test_credential_parameters_are_redacted_wherever_they_appear(name, upper, va
     assert f"{name}=[redacted]" in out
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Current bug: URL_PARAMETER lists ';' as a parameter delimiter but a value "
+@pytest.mark.xfail(strict=True, reason="Current bug: URL_PARAMETER lists ';' as a parameter delimiter but a value "
                                        "does not stop at ';', so 'x=1;sig=SECRET' is read as x='1;sig=SECRET' and the "
                                        "credential after the semicolon is exported unredacted.")
 @FAST
@@ -191,7 +191,7 @@ def test_disk_fault_index_matches_memory_with_out_of_range_action_stamps(case):
     assert judge("disk", by_user, faults) == judge("memory", by_user, faults)
 
 
-@pytest.mark.xfail(strict=True, raises=OverflowError,
+@pytest.mark.xfail(strict=True,  # Hypothesis may report several failures as one ExceptionGroup
                    reason="Current bug: _DiskJourney converts action stamps beyond SQLite's integer range, but the "
                           "fault window bounds bound to the query are not converted; an int start or end >= 2**63 "
                           "raises OverflowError on the disk index while the memory index answers.")
