@@ -14,7 +14,12 @@ Each entry explains what the change helps you do and gives an example.
   invariants (seeded draws, balanced check assignment, bounds, verdicts, identifiers, paths,
   origins, JSON round trips, SQLite admission, redaction) with a proof, an exhaustive check or a
   Hypothesis search in `tests/test_invariants.py`. Eight counterexamples are reproduced as strict
-  expected failures, for example `duree_ms("1.005s")` returning 1004 ms.
+  expected failures, for example `duree_ms("1.005s")` returning 1004 ms
+  ([#48](https://github.com/loukan42/chaosfolk/issues/48)).
+- Keep fixed bugs fixed. `tests/test_regression_properties.py` turns 30 past fixes (redaction,
+  journal separators, map merges, export refusal, replay verdicts, report escaping…) into Hypothesis
+  properties; most fail on the code before their fix. Two current bugs are reproduced as strict
+  expected failures ([#48](https://github.com/loukan42/chaosfolk/issues/48)).
 - Test in Firefox and WebKit as well as Chromium. [docs/browsers.md](docs/browsers.md):
   `draw --browsers chromium,firefox,webkit` spreads the users across engines in equal parts (same seed,
   same draw without the option), a user's file can set `navigateur`, and `chaosfolk browsers p01.json
