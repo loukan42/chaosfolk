@@ -415,6 +415,41 @@ def test_local_concurrency_probe_has_isolated_trials_and_blocks_writes(tmp_path)
         thread.join(timeout=5)
 
 
+def test_probe_counts_a_write_sent_just_after_load(tmp_path):
+    """Regression for #45: the verdict used to be taken as soon as `load` fired."""
+    class LateWriteHandler(QuietHandler):
+        posts = 0
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"<html><body><p>late</p><script>addEventListener('load', () => setTimeout("
+                             b"() => fetch('/write', {method: 'POST'}).catch(() => {}), 50));</script></body></html>")
+
+        def do_POST(self):
+            type(self).posts += 1
+            self.send_response(200)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), LateWriteHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        output = tmp_path / "probe"
+        result = cli("probe", f"http://127.0.0.1:{server.server_port}/", "--clients", "2", "--rounds", "1",
+                     "--output", output)
+        assert result.returncode == 2, result.stdout + result.stderr
+        evidence = json.loads((output / "probe.json").read_text(encoding="utf-8"))
+        assert [attempt["outcome"] for attempt in evidence["attempts"]] == ["inconclusive", "inconclusive"]
+        assert evidence["valid_count"] == 0 and evidence["median_ms"] is None
+        assert LateWriteHandler.posts == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 @pytest.mark.parametrize("url", ["http://example.com/", "http://127.0.0.2/", "http://user@localhost/", "file:///tmp/test"])
 def test_probe_rejects_non_loopback_or_credential_urls_without_launching_browser(tmp_path, url):
     result = cli("probe", url, "--output", tmp_path / "probe")

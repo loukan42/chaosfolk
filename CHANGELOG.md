@@ -98,6 +98,13 @@ Each entry explains what the change helps you do and gives an example.
 - `chaosfolk check` reports a missing or out-of-range `psutil` and prints the
   command that installs it, so `launch` no longer fails later with
   `No module named 'psutil'` ([#37](https://github.com/loukan42/chaosfolk/issues/37)).
+- `chaosfolk probe` no longer counts a visit as complete when the page sends a
+  write just before or after `load` ([#45](https://github.com/loukan42/chaosfolk/issues/45)).
+  It used to judge the visit as soon as `load` fired, while the refused request
+  was still in the read-only relay, so a page whose script posts on load could be
+  reported `ok` with a median timing. The probe and the axe adapter now let the
+  page's requests settle (up to 3 seconds for the network to go idle) before
+  deciding; the reported timing still stops at `load`.
 - Use English labels in the README's product-audit GIF and still image. The
   recording script applies the translations on each run and verifies the saved
   test selection and limits. Release notes:
