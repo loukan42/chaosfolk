@@ -780,7 +780,6 @@ class Monde:
         self.apres = []                   # pannes instantanées déjà appliquées (identifiants)
         self.globales = []                # pannes qui touchent tout le monde (application arrêtée)
         self.route_posee = False
-        self.quota = False
         self.quota_init = None            # script d'initialisation de storage-full, à retirer à la fin
         self.horloge = False
         # boîtes du navigateur (alert, confirm, prompt, beforeunload)
@@ -1084,7 +1083,6 @@ class Monde:
             await borne(self.ctx.set_offline(True))
         elif t == "storage-full":
             self.pannes.append(panne)
-            self.quota = True
             if self.quota_init is None:
                 # le drapeau est posé avant le script de chaque nouvelle page (reload, tab new)
                 self.quota_init = await borne(self.ctx.add_init_script(script="window.__hordeQuota = true;"))
@@ -1121,7 +1119,6 @@ class Monde:
         if t == "offline" and not any(x["type"] == "offline" for x in self.pannes):
             await borne(self.ctx.set_offline(False))
         if t == "storage-full" and not any(x["type"] == "storage-full" for x in self.pannes):
-            self.quota = False
             if self.quota_init is not None:
                 init, self.quota_init = self.quota_init, None
                 with suppress(Exception):
