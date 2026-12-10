@@ -93,9 +93,6 @@ def test_credential_parameters_are_redacted_wherever_they_appear(name, upper, va
     assert f"{name}=[redacted]" in out
 
 
-@pytest.mark.xfail(strict=True, reason="Current bug: URL_PARAMETER lists ';' as a parameter delimiter but a value "
-                                       "does not stop at ';', so 'x=1;sig=SECRET' is read as x='1;sig=SECRET' and the "
-                                       "credential after the semicolon is exported unredacted.")
 @FAST
 @given(name=credential_names, value=secrets_, host=hosts,
        prefix=st.sampled_from(["https://{host}/cb?x=1;", "https://{host}/cb;x=1;", "x=1;", "theme=dark;"]))
