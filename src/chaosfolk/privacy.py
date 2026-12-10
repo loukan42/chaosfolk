@@ -15,8 +15,12 @@ MASKS = ['input[type="password"]', 'input[autocomplete="current-password"]', 'in
 SECRET = re.compile(r"password|passwd|secret|authorization|cookie|token|api.?key|jeton", re.I)
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 # A value stops at the closing quote or bracket of HTML attributes, Markdown links and JSON-in-strings.
-# Form-encoded bodies and plain "name=value" text are covered by the start-of-string, space and ";" delimiters.
-URL_PARAMETER = re.compile(r"(^|[?&#;\s])([^=?&#;\s]+)=([^&#\s\"'<>)\]}\\]*)")
+# Form-encoded bodies and plain "name=value" text are covered by the start-of-string, space and ";" delimiters;
+# ";" also ends a value, so "x=1;sig=..." is two parameters. An already redacted value is matched whole.
+URL_PARAMETER = re.compile(r"(^|[?&#;\s])([^=?&#;\s]+)=(\[redacted\]|[^&#;\s\"'<>)\]}\\]*)")
+# "name": "value" pairs in JSON serialized as text, plain or escaped once inside another JSON string.
+JSON_FIELD = re.compile(r'"([^"\\]{1,80})"(\s*:\s*)"((?:[^"\\]|\\.)*)"')
+ESCAPED_JSON_FIELD = re.compile(r'\\"([^"\\]{1,80})\\"(\s*:\s*)\\"((?:(?!\\").)*)\\"')
 # Credentials that appear without a parameter name: JWTs, HTTP Basic and credential-bearing header lines.
 JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
 BASIC = re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}")
@@ -44,11 +48,33 @@ def sanitize(value, literals=()):
     return _sanitize(value, tuple(sorted(literals, key=len, reverse=True)))
 
 
+DROPPED_KEYS = frozenset({"etat", "state", "storage_state", "localStorage", "sessionStorage"})
+
+
+def _sensitive_name(name):
+    return bool(SECRET.search(name)) or name.casefold() in CREDENTIAL_PARAMETERS
+
+
+def _clean_keys(value, literals):
+    """Map each kept key to its sanitized form. Keys carry names and emails too (per-user tallies);
+    two keys that sanitize alike stay distinct with a #2, #3... suffix, in iteration order."""
+    names, taken = {}, set()
+    for key in value:
+        if key in DROPPED_KEYS:
+            continue
+        clean = _sanitize(key, literals) if isinstance(key, str) else key
+        candidate, number = clean, 2
+        while candidate in taken:
+            candidate, number = f"{clean}#{number}", number + 1
+        names[key] = candidate
+        taken.add(candidate)
+    return names
+
+
 def _sanitize(value, literals):
     if isinstance(value, dict):
-        return {key: "[redacted]" if SECRET.search(key) else _sanitize(item, literals)
-                for key, item in value.items()
-                if key not in {"etat", "state", "storage_state", "localStorage", "sessionStorage"}}
+        return {clean: "[redacted]" if isinstance(key, str) and SECRET.search(key) else _sanitize(value[key], literals)
+                for key, clean in _clean_keys(value, literals).items()}
     if isinstance(value, list):
         return [_sanitize(x, literals) for x in value]
     if isinstance(value, str):
@@ -57,9 +83,11 @@ def _sanitize(value, literals):
         value = BASIC.sub("Basic [redacted]", value)
         value = JWT.sub("[redacted]", value)
         value = URL_CREDENTIALS.sub(r"\1[redacted]@", value)
+        value = JSON_FIELD.sub(lambda m: f'"{m[1]}"{m[2]}"[redacted]"' if _sensitive_name(m[1]) else m[0], value)
+        value = ESCAPED_JSON_FIELD.sub(
+            lambda m: f'\\"{m[1]}\\"{m[2]}\\"[redacted]\\"' if _sensitive_name(m[1]) else m[0], value)
         def redact_parameter(match):
-            key = unquote_plus(match[2])
-            sensitive = SECRET.search(key) or key.casefold() in CREDENTIAL_PARAMETERS
+            sensitive = _sensitive_name(unquote_plus(match[2]))
             return f"{match[1]}{match[2]}=[redacted]" if sensitive else match[0]
         value = URL_PARAMETER.sub(redact_parameter, value)
         value = EMAIL.sub("[email]", value)
@@ -122,13 +150,16 @@ def _export_contents(source, destination, language, literals, include_captures):
     for index, finding in enumerate(original.get("constats", [])):
         if not isinstance(finding, dict) or not isinstance(finding.get("preuves") or {}, dict):
             raise ValueError("Each finding and its preuves must be JSON objects")
+        proof_keys = _clean_keys(finding.get("preuves") or {}, literals)
         for key, proof in (finding.get("preuves") or {}).items():
+            if key not in proof_keys:
+                continue
             reference = proof.get("source") if isinstance(proof, dict) else proof
             if isinstance(proof, dict) and reference is not None and not isinstance(reference, str):
                 raise ValueError("Proof source must reference a JSON file")
             if not isinstance(reference, str) or not reference.endswith(".json"):
                 if isinstance(proof, dict):
-                    cleaned = findings["constats"][index]["preuves"][key]
+                    cleaned = findings["constats"][index]["preuves"][proof_keys[key]]
                     if isinstance(cleaned, dict):
                         cleaned.pop("source", None)
                 continue
@@ -139,9 +170,9 @@ def _export_contents(source, destination, language, literals, include_captures):
             # Generated links bypass text redaction so filenames and references
             # remain consistent even when a private name occurs in the source path.
             if isinstance(proof, str):
-                findings["constats"][index]["preuves"][key] = proof_names[path]
+                findings["constats"][index]["preuves"][proof_keys[key]] = proof_names[path]
             else:
-                cleaned = findings["constats"][index]["preuves"][key]
+                cleaned = findings["constats"][index]["preuves"][proof_keys[key]]
                 if isinstance(cleaned, dict):
                     cleaned["source"] = proof_names[path]
     for name, path in files.items():

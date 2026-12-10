@@ -141,13 +141,13 @@ the check.
 |---|---|---|---|
 | INV-S1 | A credential-named parameter value, a bearer token and a value under a secret-named key never survive `sanitize`. | property-tested | `test_credential_parameters_are_redacted` |
 | INV-S2 | A private literal never survives in sanitized string values. | property-tested (literals that are not substrings of `[redacted]` or `[email]`) | `test_private_literals_are_removed_from_values` |
-| INV-S3 | A private literal or email address never survives anywhere in a sanitized document. | **counterexample** (BUG-6) | `test_private_literals_are_removed_from_keys` |
-| INV-S4 | The value of a secret-named field is redacted whether the document is structured or serialized. | **counterexample** (BUG-7) | `test_secret_fields_in_serialized_json_are_redacted` |
-| INV-S5 | `sanitize` is idempotent. | **counterexample** (BUG-8) | `test_sanitize_is_idempotent` |
+| INV-S3 | A private literal or email address never survives anywhere in a sanitized document. | property-tested (BUG-6 fixed in [#51](https://github.com/loukan42/chaosfolk/issues/51)) | `test_private_literals_are_removed_from_keys` |
+| INV-S4 | The value of a secret-named field is redacted whether the document is structured or serialized. | property-tested (BUG-7 fixed in [#51](https://github.com/loukan42/chaosfolk/issues/51)) | `test_secret_fields_in_serialized_json_are_redacted` |
+| INV-S5 | `sanitize` is idempotent. | property-tested (BUG-8 fixed in [#51](https://github.com/loukan42/chaosfolk/issues/51)) | `test_sanitize_is_idempotent` |
 
 ## Counterexamples
 
-These were found by the tests above. BUG-1 to BUG-5 are fixed in #52 and their tests now pass; the entries keep the original analysis.
+These were found by the tests above. BUG-1 to BUG-5 are fixed in #52 and BUG-6 to BUG-8 in #51; their tests now pass. The entries keep the original analysis.
 
 **BUG-1 (fixed, #52): `duree_ms` truncated a binary float.** `duree_ms("1.005s")` returns `1004`,
 but `duree_ms("1005ms")` returns `1005`. The cause is `int(1.005 * 1000)`, which
@@ -178,17 +178,17 @@ Windows and macOS.
 refuse port 0, and the guard sees browser-normalized URLs. But port 0 and port 80
 should not be the same origin.
 
-**BUG-6: `sanitize` leaves dictionary keys unchanged.**
+**BUG-6 (fixed, #51): `sanitize` left dictionary keys unchanged.**
 `sanitize({"per_user": {"Alice Martin": 1, "alice@example.com": 2}}, ["Alice Martin"])`
 keeps both keys. Literal and email redaction apply only to string values. Keys
 are checked only against `SECRET`, and only to redact the value.
 
-**BUG-7: serialized JSON secrets are not redacted.** In
+**BUG-7 (fixed, #51): serialized JSON secrets were not redacted.** In
 `sanitize('request body: {"password": "hunter2secret"}')` the password survives.
 Dictionaries with a `password` key are redacted, but the same data as text is
 not: `URL_PARAMETER` only handles `name=value`.
 
-**BUG-8: `sanitize` is not idempotent.** `sanitize("…?token=abc")` gives
+**BUG-8 (fixed, #51): `sanitize` was not idempotent.** `sanitize("…?token=abc")` gives
 `…?token=[redacted]`. A second pass gives `…?token=[redacted]]`, because the
 parameter value pattern stops before `]` and the leftover bracket is kept.
 

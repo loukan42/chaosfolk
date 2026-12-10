@@ -173,3 +173,34 @@ def test_external_summarized_source_cannot_be_read_by_report_generation(tmp_path
     with pytest.raises(ValueError, match="escapes"):
         privacy.export_report(source, output, "en")
     assert not output.exists()
+
+
+def test_private_keys_are_redacted_and_stay_distinct():
+    out = privacy.sanitize({"per_user": {"Alice Martin": 1, "Bob Stone": 2, "a@example.com": 3, "h01": 4}},
+                           ["Alice Martin", "Bob Stone"])
+    assert out == {"per_user": {"[redacted]": 1, "[redacted]#2": 2, "[email]": 3, "h01": 4}}
+
+
+@pytest.mark.parametrize("text", ['body {"password": "hunter2secret", "page": 2}',
+                                  'body {"api_key" : "hunter2secret"}',
+                                  'log "{\\"token\\": \\"hunter2secret\\", \\"page\\": 2}"',
+                                  'cookie x=1;sig=hunter2secret; theme=dark'])
+def test_secrets_in_serialized_text_are_redacted_once(text):
+    once = privacy.sanitize(text)
+    assert "hunter2secret" not in once
+    assert privacy.sanitize(once) == once
+
+
+def test_proof_under_a_private_key_is_still_relocated(tmp_path):
+    source, output = session(tmp_path), tmp_path / "public"
+    proof = source / "reproductions" / "proof.json"
+    proof.parent.mkdir()
+    proof.write_text(json.dumps({"nom": "p", "mode": "traitement", "fois": 3, "demandes": 3,
+                                 "casses": 0, "essais": [{"ok": True}] * 3}), encoding="utf-8")
+    preuves = {"Private Name": str(proof), "after": "reproductions/proof.json"}
+    (source / "constats.json").write_text(json.dumps({"constats": [{"id": "C1", "preuves": preuves}]}), encoding="utf-8")
+    privacy.export_report(source, output, "en", ["Private Name"])
+    exported = (output / "constats.json").read_text(encoding="utf-8")
+    assert "Private Name" not in exported
+    assert json.loads(exported)["constats"][0]["preuves"] == {"[redacted]": "reproductions/proof-000001.json",
+                                                              "after": "reproductions/proof-000001.json"}

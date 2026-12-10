@@ -831,20 +831,17 @@ def test_private_literals_are_removed_from_values(literal, noise):
     assert literal not in json.dumps(privacy.sanitize(value, [literal]), ensure_ascii=False)
 
 
-@pytest.mark.xfail(strict=True, reason="BUG-6: sanitize keeps dictionary keys verbatim, so literals and emails in keys leak")
 def test_private_literals_are_removed_from_keys():
     """INV-S3: a private literal or an email address never survives anywhere in a sanitized document."""
     exported = json.dumps(privacy.sanitize({"per_user": {"Alice Martin": 1, "alice@example.com": 2}}, ["Alice Martin"]))
     assert "Alice Martin" not in exported and "alice@example.com" not in exported
 
 
-@pytest.mark.xfail(strict=True, reason="BUG-7: secrets inside serialized JSON text are not redacted")
 def test_secret_fields_in_serialized_json_are_redacted():
     """INV-S4: the value of a secret-named field is redacted whether the document is structured or serialized."""
     assert "hunter2secret" not in privacy.sanitize('request body: {"password": "hunter2secret"}')
 
 
-@pytest.mark.xfail(strict=True, reason="BUG-8: sanitize is not idempotent; each pass appends a ']' to redacted values")
 def test_sanitize_is_idempotent():
     """INV-S5: sanitizing an already sanitized export changes nothing."""
     once = privacy.sanitize("https://app.test/?token=abc123")
