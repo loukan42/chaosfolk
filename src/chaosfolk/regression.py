@@ -95,8 +95,14 @@ def portable_scenario(scenario):
     device = sc.get("appareil") or "desktop"
     if device not in engine.APPAREILS:
         raise ValueError(f"Unknown device: {device}")
+    try:
+        browser = engine.nom_navigateur(sc.get("navigateur") or "chromium")
+    except ValueError as error:
+        raise ValueError(f"Navigateur du scénario inconnu : {sc.get('navigateur')}") from error
     return {
-        "url": sc["url"], "start": sc.get("depart"), "context": engine.APPAREILS[device],
+        "url": sc["url"], "start": sc.get("depart"), "browser": browser,
+        # Firefox refuse is_mobile et chaque moteur garde son agent mobile : un réglage par moteur
+        "contexts": {name: engine.options_appareil(device, name) for name in engine.MOTEURS},
         "requires_state": bool(sc.get("etat")), "steps": [
             {"action": s["action"], "args": {k: v for k, v in (s.get("args") or {}).items() if k != "ref"},
              "target": s.get("cible")} for s in sc["etapes"]],
@@ -275,12 +281,12 @@ def test_recorded_regression():
     state = os.environ.get("CHAOSFOLK_STORAGE_STATE")
     if SCENARIO["requires_state"] and not state:
         raise RuntimeError("Set CHAOSFOLK_STORAGE_STATE to an external Playwright storage-state file")
-    engine = os.environ.get("CHAOSFOLK_BROWSER", "chromium")
+    engine = os.environ.get("CHAOSFOLK_BROWSER", SCENARIO["browser"])
     if engine not in ("chromium", "firefox", "webkit"):
         raise ValueError("CHAOSFOLK_BROWSER must be chromium, firefox or webkit")
     with sync_playwright() as playwright:
         browser = getattr(playwright, engine).launch()
-        context = browser.new_context(**SCENARIO["context"], storage_state=state)
+        context = browser.new_context(**SCENARIO["contexts"][engine], storage_state=state)
         context.set_default_timeout(5000)
         page = context.new_page()
         errors = []
@@ -365,7 +371,7 @@ def write_results(output, results):
                                                         ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def run_suite(paths, output, times=3, channel="chromium", with_control=False):
+def run_suite(paths, output, times=3, channel=None, with_control=False):
     from . import engine
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -428,7 +434,7 @@ def main(argv=None):
     run.add_argument("scenarios", nargs="+")
     run.add_argument("--output", required=True)
     run.add_argument("--times", type=positive, default=3)
-    run.add_argument("--channel", default="chromium")
+    run.add_argument("--channel", help="navigateur de tous les scénarios ; sinon celui où chacun a été joué")
     run.add_argument("--with-control", action="store_true")
     args = parser.parse_args(argv)
     try:

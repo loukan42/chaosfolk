@@ -2,8 +2,8 @@
 """Chaosfolk: simulated users, real browsers, reproducible failures.
 
   chaosfolk setup                         Install the browser and add the skill to your coding agents
-  chaosfolk install-browser               Download Chromium for this installation
-  chaosfolk check                         Check Python, Playwright and Chromium
+  chaosfolk install-browser [firefox webkit]   Download Chromium (and Firefox, WebKit) for this installation
+  chaosfolk check                         Check Python, Playwright and the browsers
   chaosfolk demo --lang en                Run the local deterministic demo
   chaosfolk launch --url URL --folder DIR --budget 20
   chaosfolk draw --count 4 --seed 42 --objectives "Create a task;Find a task" --folder DIR
@@ -14,6 +14,7 @@
   chaosfolk analyze --folder DIR
   chaosfolk replay scenario.json --times 3 --with-control --fail-on-bug
   chaosfolk replay scenario.json --times 3 --persist reload,local-only,retry
+  chaosfolk browsers p01.json --browsers chromium,firefox,webkit --devices desktop,mobile
   chaosfolk checks [--id phone-formats]   QA check catalog
   chaosfolk fields e0 --save DIR/fields.json   Classify a page's fields, list checks
   chaosfolk audit e0 --keyboard           Responsive, keyboard and WCAG signals
@@ -110,6 +111,43 @@ APPAREILS = {
                              "(KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"},
 }
 CANAUX = (None, "msedge", "chrome")
+# Les trois moteurs de rendu que Playwright pilote. Chrome et Edge sont des Chromium.
+MOTEURS = ("chromium", "firefox", "webkit")
+ALIAS_NAVIGATEURS = {"chrome": "chromium", "msedge": "chromium", "edge": "chromium"}
+# Agent utilisateur du téléphone, propre à chaque moteur : une page qui lit l'agent ne doit pas croire voir
+# Chrome dans Firefox. WebKit avec un agent d'iPhone reste une approximation de Safari, pas un vrai iPhone.
+AGENTS_MOBILES = {
+    "chromium": APPAREILS["mobile"]["user_agent"],
+    "firefox": "Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0",
+    "webkit": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
+              "(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+}
+
+
+def nom_navigateur(valeur):
+    """chromium, firefox ou webkit pour un nom de navigateur écrit dans une fiche ou une option (chrome et
+    msedge comptent comme chromium). Lève ValueError pour un nom inconnu."""
+    nom = alias(str(valeur or "").strip().lower(), ALIAS_NAVIGATEURS)
+    if nom not in MOTEURS:
+        raise ValueError(f"navigateur inconnu : {valeur} (valeurs permises : {', '.join(MOTEURS)})")
+    return nom
+
+
+def moteur_de(navigateur):
+    """Moteur d'un navigateur Playwright lancé (chromium par défaut si on ne peut pas le lire)."""
+    nom = getattr(getattr(navigateur, "browser_type", None), "name", None)
+    return nom if nom in MOTEURS else "chromium"
+
+
+def options_appareil(nom_appareil, moteur="chromium"):
+    """Réglages Playwright d'un appareil pour un moteur. Firefox refuse is_mobile (Playwright lève une erreur) :
+    il garde la taille, le toucher et la densité de pixels. L'agent utilisateur du téléphone suit le moteur."""
+    options = {cle: dict(val) if isinstance(val, dict) else val for cle, val in APPAREILS[nom_appareil].items()}
+    if "user_agent" in options:
+        options["user_agent"] = AGENTS_MOBILES.get(moteur, options["user_agent"])
+    if moteur == "firefox":
+        options.pop("is_mobile", None)
+    return options
 
 # Anciens mots français, encore présents dans les anciens fichiers (journal, personas, scénarios,
 # tirage). Ils sont traduits à la lecture. En ligne de commande, seul l'anglais est accepté.
@@ -675,11 +713,11 @@ async def lancer_navigateur(pw, visible=False, canal=None):
     raise RuntimeError(f"aucun navigateur Chromium, Edge ou Chrome utilisable : {derniere}")
 
 
-async def tester_navigateur():
+async def tester_navigateur(canal=None):
     from playwright.async_api import async_playwright
     async with async_playwright() as pw:
         try:
-            navigateur, canal = await lancer_navigateur(pw)
+            navigateur, canal = await lancer_navigateur(pw, canal=canal)
         except RuntimeError:
             return None, None
         version = navigateur.version
@@ -698,7 +736,7 @@ async def nouveau_monde(navigateur, hid, fiche, url, base, **monde):
     ctx = await navigateur.new_context(
         locale=fiche.get("locale", "en-US"), timezone_id=fiche.get("timezone", "UTC"),
         ignore_https_errors=bool(fiche.get("ignore_https_errors", False)), storage_state=etat,
-        accept_downloads=True, **APPAREILS[nom_appareil])
+        accept_downloads=True, **options_appareil(nom_appareil, moteur_de(navigateur)))
     m = None
     try:
         await ctx.add_init_script(script=INIT_JS)
@@ -1541,6 +1579,9 @@ class Horde:
         self.humains = {}
         self.fiches = {}
         self.verrous = {}
+        # moteur -> navigateur ouvert : celui de la séance, puis ceux que demandent les fiches (Firefox, WebKit)
+        self.navigateurs = {}
+        self.verrou_navigateurs = asyncio.Lock()
         self.pannes = []
         self.globales_actives = []
         self.taches = set()
@@ -1673,6 +1714,7 @@ class Horde:
             app = asyncio.ensure_future(self.app_au_demarrage())
             self.pw = await async_playwright().start()
             self.navigateur, self.canal = await lancer_navigateur(self.pw, self.opts.visible, self.opts.canal)
+            self.navigateurs[moteur_de(self.navigateur)] = self.navigateur
             await app
             serveur = await asyncio.start_server(self.client, "127.0.0.1", self.opts.port or 0, limit=LIMITE_LIGNE)
             port = serveur.sockets[0].getsockname()[1]
@@ -1711,8 +1753,10 @@ class Horde:
         for m in self.humains.values():
             with suppress(Exception):
                 await m.fermer()
-        with suppress(Exception):
-            await asyncio.wait_for(self.navigateur.close(), 10)
+        ouverts = {id(n): n for n in [self.navigateur, *self.navigateurs.values()] if n is not None}
+        for navigateur in ouverts.values():
+            with suppress(Exception):
+                await asyncio.wait_for(navigateur.close(), 10)
         with suppress(Exception):
             await asyncio.wait_for(self.pw.stop(), 10)
         if not self.garder_app:
@@ -1983,6 +2027,20 @@ class Horde:
         return {"ok": True, "texte": resultat}
 
     # -- humains --
+    async def navigateur_pour(self, demande):
+        """Navigateur d'un humain : celui de la séance, ou le moteur que demande sa fiche (champ navigateur),
+        lancé à la première demande puis partagé. Un moteur absent est une erreur : jamais de repli sur Chromium."""
+        if not demande:
+            return self.navigateur
+        moteur = nom_navigateur(demande)
+        if moteur not in self.navigateurs:
+            async with self.verrou_navigateurs:
+                if moteur not in self.navigateurs:
+                    navigateur, _ = await lancer_navigateur(self.pw, self.opts.visible, moteur)
+                    self.navigateurs[moteur] = navigateur
+                    self.journal({"type": "navigateur", "navigateur": moteur, "version": navigateur.version})
+        return self.navigateurs[moteur]
+
     async def creer_humains(self, req):
         """Crée les navigateurs des humains d'un fichier de personas. Un humain en erreur n'empêche pas les autres."""
         if getattr(self, "audit_session", None):
@@ -2025,8 +2083,10 @@ class Horde:
                     raise ValueError(f"budget ou durée illisible ({fiche.get('budget')!r}, {fiche.get('duree')!r})") from None
                 attente_max = lire_attente_max(fiche.get("attente_max"))
                 depart = adresse_http(fiche.get("depart") or self.url, self.url)
-                m = await nouveau_monde(self.navigateur, hid, fiche, self.url, base, journal=self.journal,
+                navigateur = await self.navigateur_pour(fiche.get("navigateur"))
+                m = await nouveau_monde(navigateur, hid, fiche, self.url, base, journal=self.journal,
                                         captures=self.dossier / "captures", dossier=self.dossier)
+                m.moteur = moteur_de(navigateur)
             except Exception as e:
                 erreurs.append(f"{hid or 'fiche ' + str(k)} : {premiere_ligne(e)}")
                 self.journal({"type": "anomalie", "h": hid, "genre": "creation", "message": premiere_ligne(e),
@@ -2050,7 +2110,8 @@ class Horde:
             except Exception as e:
                 self.journal({"type": "anomalie", "h": m.id, "genre": "chargement", "message": premiere_ligne(e),
                               "induite": []})
-            self.journal({"type": "arrivee", "h": m.id, "nom": fiche.get("nom"), "url": depart})
+            self.journal({"type": "arrivee", "h": m.id, "nom": fiche.get("nom"), "url": depart,
+                          "navigateur": getattr(m, "moteur", None)})
 
         # les humains arrivent tous en même temps, sur une page interactive
         await asyncio.gather(*(arriver(*x) for x in arrivees))
@@ -2935,6 +2996,7 @@ class _ExtractionState:
         self.etapes, self.pannes, self.ouvertes, self.ecrans = [], [], {}, {}
         self.depart, self.dernier_n, self.finished = None, 0, False
         self.fault_events = []
+        self.navigateur = None
 
     def accept(self, e):
         genre = e["type"]
@@ -2951,6 +3013,7 @@ class _ExtractionState:
         if genre == "arrivee":
             # une nouvelle arrivée repart de zéro : le navigateur a été recréé avec son état de départ
             self.depart = e.get("url")
+            self.navigateur = e.get("navigateur") or self.navigateur
             self.etapes, self.pannes, self.ouvertes, self.ecrans, self.dernier_n = [], [], {}, {}, 0
         elif genre == "panne-debut" and not e.get("erreur"):
             self.ouvertes[e["id"]] = {"type": type_panne, "debut_n": self.dernier_n, **params}
@@ -2972,6 +3035,14 @@ class _ExtractionState:
                 self.etapes.append({"n": e["n"], "t": e.get("t"), "action": e["action"], "args": e.get("args") or {},
                                "cible": e.get("cible"), "echec_original": e["resultat"] == "echec",
                                "effet": bool(change), "pense": e.get("pense"), "dit": e.get("dit")})
+    def moteur(self):
+        """Moteur où l'humain a joué : celui du journal, sinon celui de sa fiche, sinon celui de la séance."""
+        for source in (self.navigateur, self.fiche.get("navigateur"), self.config.get("navigateur")):
+            with suppress(ValueError):
+                if source:
+                    return nom_navigateur(source)
+        return "chromium"
+
     def result(self):
         etat = self.fiche.get("etat")
         if isinstance(etat, str):
@@ -2979,6 +3050,7 @@ class _ExtractionState:
         return {"nom": f"{self.hid}-jusqu-a-{self.jusqua or 'fin'}", "humain": self.hid, "url": self.config.get("url"),
                 "dossier_horde": Path(self.dossier).resolve().as_posix(), "depart": self.depart,
                 "appareil": alias(self.fiche.get("appareil") or "desktop", ALIAS_APPAREILS), "etat": etat,
+                "navigateur": self.moteur(),
                 "horloge": bool(self.fiche.get("horloge")), "etapes": self.etapes, "pannes": self.pannes,
                 "fault_events": self.fault_events, "attendu": [{"type": "no-page-error"}],
                 "a_completer": "Écrire dans 'attendu' la propriété qui doit tenir (voir references/reproduction.md)."}
@@ -3062,9 +3134,37 @@ async def appliquer_recette(m, sc):
         raise ValueError(f"recette inconnue : {recette} (connues : {', '.join(RECETTES)})")
 
 
-async def rejouer_un(navigateur, sc, avec_pannes, dossier_sortie, nom, dossier_horde, observer=None):
+# Mise en page après une étape : la page déborde-t-elle de la fenêtre, et quels éléments dépassent (5 au plus)
+JS_MISE_EN_PAGE = """() => {
+  const largeur = window.innerWidth, page = document.documentElement.scrollWidth, hors = [];
+  if (page > largeur + 1 && document.body) {
+    for (const el of document.body.querySelectorAll('*')) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || r.right <= largeur + 1 || getComputedStyle(el).position === 'fixed') continue;
+      const classe = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/)[0] : '';
+      hors.push(el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + classe);
+      if (hors.length >= 5) break;
+    }
+  }
+  return {largeur_page: page, largeur_fenetre: largeur, debordement: page > largeur + 1, elements: hors};
+}"""
+
+
+async def noter_ecran(m, nom):
+    """Capture de l'onglet et mesure de mise en page, pour comparer un même moment d'un navigateur à l'autre."""
+    capture = await m.capturer(nom)
+    note = {"capture": capture.as_posix() if capture else None}
+    if m.page is not None and m.dialogue is None:
+        with suppress(Exception):
+            note["mise_en_page"] = await borne(m.page.evaluate(JS_MISE_EN_PAGE), DELAI_LECTURE)
+    return note
+
+
+async def rejouer_un(navigateur, sc, avec_pannes, dossier_sortie, nom, dossier_horde, observer=None,
+                     captures_etapes=False):
     """Un essai de rejeu dans un navigateur neuf. Renvoie le résultat de l'essai (dict).
-    `observer` : fonction JavaScript évaluée sur la page finale, son résultat va dans "observation"."""
+    `observer` : fonction JavaScript évaluée sur la page finale, son résultat va dans "observation".
+    `captures_etapes` : une capture et une mesure de mise en page au départ ("depart") et après chaque étape."""
     url = sc["url"]
     # plusieurs sessions (utilisateurs, rôles) : un contexte isolé chacune, ouvert à son premier geste
     sessions = sc.get("sessions") or {}
@@ -3113,6 +3213,7 @@ async def rejouer_un(navigateur, sc, avec_pannes, dossier_sortie, nom, dossier_h
         if interrupted:
             return interrupted
         m = await ouvrir(principale)
+        depart = await noter_ecran(m, f"{nom}-e00") if captures_etapes else None
         plan, avertissements = planifier_pannes(sc) if avec_pannes else ([], [])
         principal = m
         calme_fait = True                 # la page vient d'être attendue : pas de second calme en fin d'essai
@@ -3150,6 +3251,8 @@ async def rejouer_un(navigateur, sc, avec_pannes, dossier_sortie, nom, dossier_h
                         await m.calme()
                         calme_fait = True
                 journal_etapes.append({"etape": i, "action": etape["action"], "ok": ok, "message": message})
+            if captures_etapes:
+                journal_etapes[-1].update(await noter_ecran(m, f"{nom}-e{i:02d}"))
             for p in plan:
                 if p["apres_etape"] == i and p in principal.pannes:
                     await principal.retirer(p)
@@ -3199,6 +3302,8 @@ async def rejouer_un(navigateur, sc, avec_pannes, dossier_sortie, nom, dossier_h
                     "fault_events": fault_events, "live_evidence": live_evidence(),
                     "erreurs_page": m.erreurs_page[:10], "etapes": journal_etapes, "ecran": ecran["lignes"][:40],
                     "divergence": divergence, "avertissements": avertissements}
+        if depart is not None:
+            resultat["depart"] = depart
         if divergence:
             resultat.update(ok=None, raisons=[], rejeu_impossible=
                             f"le rejeu a quitté le parcours à l'étape {divergence['etape']} "
@@ -3344,6 +3449,18 @@ def recettes_demandees(texte):
     return list(dict.fromkeys(noms))
 
 
+def canal_rejeu(canal, sc):
+    """Canal d'un rejeu : --channel l'emporte ; sinon Firefox ou WebKit si le scénario y a été joué ; sinon None
+    (Chromium, puis Edge, puis Chrome)."""
+    if canal:
+        return canal
+    with suppress(ValueError):
+        moteur = nom_navigateur(sc.get("navigateur"))
+        if moteur != "chromium":
+            return moteur
+    return None
+
+
 def verdict_rejeu(casses, n, fois, est_temoin):
     """Verdict d'une série d'essais : n essais valides sur `fois` demandés, dont `casses` cassés."""
     if n == 0:
@@ -3466,27 +3583,36 @@ async def rejouer(opts):
     travaux = [(k, nom_serie, avec_pannes, i) for k, s in enumerate(scenarios) for nom_serie, avec_pannes in s["series"]
                for i in range(1, opts.fois + 1)]
     async with async_playwright() as pw:
-        navigateur, _ = await lancer_navigateur(pw, opts.visible, opts.canal)
+        # un navigateur par moteur demandé : --channel pour tous, sinon celui où chaque scénario a été joué
+        ouverts = {}
         for index, s in enumerate(scenarios):
+            canal = canal_rejeu(opts.canal, s["sc"])
+            if canal not in ouverts:
+                ouverts[canal], _ = await lancer_navigateur(pw, opts.visible, canal)
+                print(f"rejeu dans {moteur_de(ouverts[canal])} {ouverts[canal].version}")
+            s["navigateur"] = ouverts[canal]
             s["manifest"] = f"manifests/{run_id}-{index}.json"
             ecrire_json(s["sortie"] / s["manifest"], evidence.manifest(
-                s["sc"], s["dossier"], navigateur, environment, s["fichier"]))
+                s["sc"], s["dossier"], s["navigateur"], environment, s["fichier"]))
         if opts.sequentiel:
-            resultats = [await essai(navigateur, *t) for t in travaux]
+            resultats = [await essai(scenarios[t[0]]["navigateur"], *t) for t in travaux]
         else:
-            resultats = list(await asyncio.gather(*(essai(navigateur, *t) for t in travaux)))
+            resultats = list(await asyncio.gather(*(essai(scenarios[t[0]]["navigateur"], *t) for t in travaux)))
         # un essai qui a quitté le parcours est rejoué une seule fois, seul ; s'il diverge encore, il est écarté
         for k, (t, r) in enumerate(zip(travaux, resultats)):
             if not r.get("divergence"):
                 continue
-            r2 = await essai(navigateur, *t)
+            r2 = await essai(scenarios[t[0]]["navigateur"], *t)
             d1, d2 = r["divergence"], r2.get("divergence")
             if d2:
                 # Repeating a locator/action failure does not prove the product assertion.
                 r2 = dict(r2, ok=None, raisons=[],
                           rejeu_impossible=f"le rejeu a quitté le parcours deux fois (étapes {d1['etape']}, {d2['etape']})")
             resultats[k] = r2
-        await navigateur.close()
+        for s in scenarios:
+            s["moteur"], s["version_navigateur"] = moteur_de(s["navigateur"]), s["navigateur"].version
+        for navigateur in ouverts.values():
+            await navigateur.close()
 
     for k, s in enumerate(scenarios):
         s["results"] = {}
@@ -3508,6 +3634,7 @@ async def rejouer(opts):
             resultat = {"scenario": s["fichier"].resolve().as_posix(), "nom": nom_serie,
                         "manifest": s["manifest"], "run_id": run_id,
                         "mode": "temoin" if est_temoin else "traitement", "fois": n, "demandes": opts.fois,
+                        "navigateur": s["moteur"], "version_navigateur": s["version_navigateur"],
                         "casses": casses, "verdict": verdict, "essais": essais,
                         "date": datetime.now().isoformat(timespec="seconds")}
             resultat["reproducibility"] = evidence.trial_counts(resultat)
@@ -3551,6 +3678,25 @@ def preuve_resolue(dossier, chemin):
     return {**{k: resultat.get(k) for k in ("nom", "mode", "fois", "demandes", "casses", "verdict", "manifest", "reproducibility")},
             "trial_integrity": integrity, "source": chemin,
             "captures": [e.get("capture") for e in essais], "raisons": [e.get("raisons") for e in essais]}
+
+
+def navigateurs_rapport(dossier):
+    """Passe multi-navigateurs (browsers/browsers.json) pour le rapport : captures relatives au dossier
+    de la séance. None si la passe n'a pas eu lieu."""
+    from .browsers import DOSSIER, NOM_FICHIER
+    passe = lire_json(Path(dossier) / DOSSIER / NOM_FICHIER, None)
+    if not isinstance(passe, dict) or not isinstance(passe.get("lignes"), list) or not passe["lignes"]:
+        return None
+
+    def chemin(valeur):
+        return f"{DOSSIER}/{valeur}" if isinstance(valeur, str) and valeur else None
+
+    for ligne in passe["lignes"]:
+        for c in (ligne.get("cellules") or {}).values():
+            c["capture_depart"], c["capture_finale"] = chemin(c.get("capture_depart")), chemin(c.get("capture_finale"))
+            for etape in c.get("etapes") or []:
+                etape["capture"] = chemin(etape.get("capture"))
+    return passe
 
 
 def infos_constats(dossier, constats, evts, personas):
@@ -3643,7 +3789,7 @@ def _rapport(dossier, langue, journal):
         if isinstance(matrix, dict) and matrix.get("cells"):
             matrices.append(matrix)
     donnees = {"config": config, "personas": personas, "coverage": coverage,
-               "replay_matrices": matrices,
+               "replay_matrices": matrices, "navigateurs": navigateurs_rapport(dossier),
                "journal": None, "constats": constats, "genere": datetime.now().isoformat(timespec="seconds"),
                # ce dont le prompt de correction a besoin, à un seul endroit
                "application": {"nom": application.get("nom") or constats.get("application") or None,
@@ -3784,6 +3930,19 @@ def commande_verifier(opts):
     else:
         point("Navigateur", False, "ni Chromium, ni Edge, ni Chrome utilisable")
         installer.append("chaosfolk install-browser")
+    # Firefox et WebKit servent à la passe multi-navigateurs : leur absence ne bloque pas la séance
+    if version_pw is not None:
+        absents = []
+        for moteur in ("firefox", "webkit"):
+            version_moteur = None
+            with suppress(Exception):
+                _, version_moteur = asyncio.run(tester_navigateur(moteur))
+            nom = moteur.capitalize() if moteur == "firefox" else "WebKit"
+            print(f"{nom} : " + (f"OK ({version_moteur})" if version_moteur else "MANQUE (passe multi-navigateurs)"))
+            if not version_moteur:
+                absents.append(moteur)
+        if absents:
+            print("Pour la passe multi-navigateurs : chaosfolk install-browser " + " ".join(absents))
     point("Modèle du rapport", MODELE_RAPPORT.exists(), "" if MODELE_RAPPORT.exists()
           else f"{MODELE_RAPPORT.as_posix()} absent : réinstaller la Skill")
     point("Lecture d'écran", ECRAN_JS.exists(), "ecran.js" if ECRAN_JS.exists()
@@ -3893,6 +4052,13 @@ def commande_arreter_app(opts):
 
 
 APPAREILS_FICHE = {"desktop": "desktop computer", "laptop": "laptop", "tablet": "tablet", "mobile": "phone"}
+NAVIGATEURS_FICHE = {"chromium": "Chromium (the engine of Chrome and Edge)", "firefox": "Firefox",
+                     "webkit": "WebKit (the engine of Safari)"}
+
+
+def navigateur_fiche(valeur):
+    """", browser Firefox" pour la fiche d'un humain, rien sans navigateur demandé ; un nom inconnu arrête sheets."""
+    return f", browser {NAVIGATEURS_FICHE[nom_navigateur(valeur)]}" if valeur else ""
 
 
 def sheet_command(shell):
@@ -3950,7 +4116,8 @@ def commande_fiches(opts):
         valeurs = dict(commun, horde=horde_h, id=h["id"], nom=h.get("nom"), age=h.get("age"), metier=h.get("metier"),
                        intention=h.get("intention"), histoire=h.get("histoire"), aisance=h.get("aisance"),
                        patience=h.get("patience"), habitudes=liste(h.get("habitudes")), manies=liste(h.get("manies")),
-                       appareil=APPAREILS_FICHE.get(appareil, appareil), contexte=h.get("contexte") or "",
+                       appareil=APPAREILS_FICHE.get(appareil, appareil) + navigateur_fiche(h.get("navigateur")),
+                       contexte=h.get("contexte") or "",
                        budget=h.get("budget") or opts.budget, verifications=sheet_text(h.get("checks") or []))
         champs = set(re.findall(r"\{([a-z_]+)\}", modele))
         vides = sorted(k for k in champs & set(valeurs) if valeurs[k] in (None, "") and k != "contexte")
@@ -4107,6 +4274,9 @@ def commande_tirer(opts):
                                         budget=opts.budget, fault_types=selected_faults, themes=opts.themes,
                                         checks=opts.checks, detected=known_pages(opts.dossier), countries=opts.countries,
                                         explore=explore, sessions=opts.sessions, shared=shared, roles=roles)
+    if opts.navigateurs:
+        moteurs = list(dict.fromkeys(nom_navigateur(x) for x in opts.navigateurs.split(",") if x.strip()))
+        tirage.repartir_navigateurs(personas, plan, moteurs, graine)
     from .audit_session import existing as existing_audit, catalog as audit_catalog
     session = existing_audit(opts.dossier)
     if session:
@@ -4161,7 +4331,8 @@ def commande_tirer(opts):
     ecrire_json(dossier / "tirage.json", plan)
     print(f"Seed {graine}, squad {opts.escouade}, {len(current_users)} users, budget {opts.budget}: {(dossier / 'personas.json').as_posix()}")
     for h in current_users:
-        print(f"  {h['id']} {h['nom']:<22} {h['profil']:<20} {h['appareil']:<10} {h['condition']}")
+        print(f"  {h['id']} {h['nom']:<22} {h['profil']:<20} {h['appareil']:<10} "
+              + (f"{h['navigateur']:<9} " if h.get("navigateur") else "") + h["condition"])
     if plan["checks"]["pool"]:
         print(f"{len(plan['checks']['pool'])} QA checks in the pool ({opts.checks}); each user's share is on its sheet.")
     print(f"{len(plan['pannes'])} faults: run `chaosfolk drawn-faults {(dossier / 'tirage.json').as_posix()}` "
@@ -4215,6 +4386,10 @@ def extraire_plusieurs(dossier, hids):
         elif human in states:
             states[human].accept(event)
     parts = {hid: state.result() for hid, state in states.items()}
+    moteurs = sorted({sc["navigateur"] for sc in parts.values()})
+    if len(moteurs) > 1:
+        raise ValueError(f"ces humains ont joué dans des navigateurs différents ({', '.join(moteurs)}) : un scénario "
+                         "coordonné se rejoue dans un seul navigateur, extraire chaque humain à part")
     etapes = sorted(((dict(e, session=hid)) for hid, sc in parts.items() for e in sc["etapes"]),
                     key=lambda e: e.get("t") or 0)
     premier = parts[hids[0]]
@@ -4280,7 +4455,7 @@ def construire_parseur(seule=None):
     Avec `seule`, seule cette sous-commande est construite : son analyse, son aide et ses erreurs sont
     identiques (chaque sous-commande a son propre prog), sans payer la construction des autres."""
     parseur = argparse.ArgumentParser(prog="chaosfolk", epilog=
-        "Additional commands (COMMAND --help): chaos, regression, planning, visual, privacy, usage, benchmark, integrations, mcp.")
+        "Additional commands (COMMAND --help): browsers, chaos, regression, planning, visual, privacy, usage, benchmark, integrations, mcp.")
     sous = parseur.add_subparsers(dest="commande", required=True)
     ignoree = _SousCommandeIgnoree()
     voulue = lambda *noms: seule is None or seule in noms
@@ -4371,6 +4546,8 @@ def construire_parseur(seule=None):
                    help="QA checks handed to users: auto (selected themes, safe scope), all, none, or check ids")
     p.add_argument("--countries", help="country codes for test values, such as FR,GB,US (default: every country)")
     p.add_argument("--project", help="use this project's journey map to send users towards less explored routes")
+    p.add_argument("--browsers", dest="navigateurs",
+                   help="spread the users across these browsers, for example chromium,firefox,webkit (default: all in the session browser)")
     p.add_argument("--sessions", choices=("independent", "coordinated"), default="independent",
                    help="independent: each user tags and keeps its own data; coordinated: users share --shared objects")
     p.add_argument("--shared", help="coordinated mode: test objects every user works on, separated by semicolons")
