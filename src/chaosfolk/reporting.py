@@ -268,11 +268,12 @@ class JournalSpool:
 
     def action_urls(self, references):
         found = {}
+        encode_key = _encoder().encode  # Use the same non-ASCII representation as _rows.
         for human, number in references:
             # Event numbers can restart after arrival. Keep the final matching
             # event, as the original dictionary-based report lookup did.
             row = self.db.execute("SELECT payload FROM events WHERE action_key=? ORDER BY seq DESC LIMIT 1",
-                                  (json.dumps([human, number]),)).fetchone()
+                                  (encode_key([human, number]),)).fetchone()
             if row is not None:
                 found[(human, number)] = {"url": json.loads(row[0]).get("url")}
         return found
@@ -308,6 +309,20 @@ class _UserActions(Mapping):
         return self.spool.scored_actions(key)
 
 
+def _journal_chunks(events, limit=64 * 1024):
+    """Batch small JSON fragments before escaping; never split an individual event."""
+    batch, size = [], 0
+    for event in events:
+        if batch and size + 2 + len(event) > limit:
+            yield ", ".join(batch)
+            yield ", "
+            batch, size = [], 0
+        size += len(event) + (2 if batch else 0)
+        batch.append(event)
+    if batch:
+        yield ", ".join(batch)
+
+
 def data_chunks(data, journal):
     """Encode metadata and journal events without constructing one JSON string."""
     encoder = _encoder()
@@ -319,10 +334,7 @@ def data_chunks(data, journal):
         if key == "journal":
             yield "["
             events = journal.encoded_events() if hasattr(journal, "encoded_events") else map(encoder.encode, journal)
-            for number, event in enumerate(events):
-                if number:
-                    yield ", "
-                yield event
+            yield from _journal_chunks(events)
             yield "]"
         else:
             # Metadata values are bounded; the C encoder is several times faster than iterencode.
