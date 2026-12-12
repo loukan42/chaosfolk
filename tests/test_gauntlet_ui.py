@@ -77,6 +77,92 @@ def test_stop_available_while_selection_response_is_delayed(dashboard):
     expect(page.locator("#state")).to_have_text("Arrêté")
 
 
+def test_failed_selection_reverts_checkbox_and_allows_retry_without_new_revision(dashboard):
+    page, session, _, _ = dashboard
+    checkbox = page.locator("#tests input:checked:not(:disabled)").first
+    test_id = checkbox.get_attribute("data-check")
+    target = page.locator(f'#tests input[data-check="{test_id}"]')
+    revision = session.snapshot()["config"]["revision"]
+    page.route("**/api/selection", lambda route: route.fulfill(status=400, json={"error": "Refus simulé"}))
+    target.click()
+    expect(page.locator("#message")).to_have_text("Refus simulé")
+    expect(target).to_be_checked()
+    expect(target).to_be_enabled()
+    assert session.snapshot()["config"]["revision"] == revision
+    page.unroute("**/api/selection")
+    target.click()
+    expect(target).to_be_enabled()
+    expect(target).not_to_be_checked()
+    assert test_id in session.snapshot()["config"]["excluded"]
+
+
+def test_dirty_budget_blocks_resume_but_not_stop_or_discard(dashboard):
+    page, session, _, _ = dashboard
+    actions = budget(page)
+    actions.fill("321")
+    expect(page.locator("#stop")).to_be_enabled()
+    page.locator("#stop").click()
+    expect(page.locator("#state")).to_have_text("Arrêté")
+    page.locator(".budget summary").click()
+    expect(page.locator("#limits-pending")).to_be_visible()
+    expect(page.locator("#start")).to_be_disabled()
+    page.reload()
+    expect(page.locator("#state")).to_have_text("Arrêté")
+    expect(page.locator("#start")).to_be_disabled()
+    page.locator("#discard-limits").click()
+    expect(page.locator("#start")).to_be_enabled()
+    actions.fill("322")
+    expect(page.locator("#start")).to_be_disabled()
+    page.get_by_role("button", name="Enregistrer les limites").click()
+    expect(page.locator("#start")).to_be_enabled()
+    assert session.snapshot()["config"]["limits"]["max_actions"] == 322
+
+
+def test_seconds_from_cli_do_not_block_other_budget_edits(dashboard):
+    page, session, _, _ = dashboard
+    session.configure(limits={"max_seconds": 90})
+    actions = budget(page)
+    minutes = page.locator('#limits input[name="minutes"]')
+    expect(minutes).to_have_value("1.5")
+    actions.fill("321")
+    save = page.get_by_role("button", name="Enregistrer les limites")
+    save.click()
+    expect(page.locator("#limits-note")).to_be_empty()
+    limits = session.snapshot()["config"]["limits"]
+    assert (limits["max_actions"], limits["max_seconds"]) == (321, 90)
+    minutes.fill("0.001")
+    save.click()
+    expect(page.locator("#message")).to_contain_text("seconde")
+    assert session.snapshot()["config"]["limits"]["max_seconds"] == 90
+    minutes.fill("0.5")
+    save.click()
+    expect(page.locator("#limits-note")).to_be_empty()
+    assert session.snapshot()["config"]["limits"]["max_seconds"] == 30
+
+
+def test_dashboard_start_state_truth_table_and_seconds_round_trip(dashboard):
+    """Check all four guards in all session states, plus each whole second in a day."""
+    from itertools import product
+
+    page, _, _, _ = dashboard
+    cases = list(product((None, "ready", "running", "stopped", "unknown"), *([(False, True)] * 4)))
+    allowed = page.evaluate("cases => cases.map(values => canStart(...values))", cases)
+    assert [case for case, ok in zip(cases, allowed, strict=True) if ok] == [
+        ("ready", False, False, False, False),
+        ("stopped", False, False, False, False),
+    ]
+    counterexample = page.evaluate("""() => {
+      for (let seconds = 1; seconds <= 86400; seconds++) {
+        const displayed = String(seconds / 60);
+        if (secondsFromMinutes(displayed) !== seconds) return {seconds, displayed};
+      }
+      return null;
+    }""")
+    assert counterexample is None
+    invalid = ["0", "-1", "0.001", "0.025", "1e100", "not a number"]
+    assert page.evaluate("values => values.map(secondsFromMinutes)", invalid) == [None] * len(invalid)
+
+
 def test_failed_budget_save_preserves_input_and_allows_retry(dashboard):
     page, session, _, _ = dashboard
     actions = budget(page)

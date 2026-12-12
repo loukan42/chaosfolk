@@ -122,6 +122,81 @@ def test_product_decisions_and_unreproduced_findings_need_review_not_automatic_f
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
 
 
+@pytest.mark.parametrize("removed, confirmation_fr, confirmation_en", [
+    (True, "Correction vérifiée", "Fix verified"),
+    (False, "Correction partiellement vérifiée", "Fix partially verified"),
+])
+def test_repaired_findings_stay_in_evidence_but_not_in_the_fix_queue(
+    report_page, removed, confirmation_fr, confirmation_en
+):
+    page, payload, create = report_page
+    item = payload["constats"]["constats"][0]
+    item["statut"] = "réparé" if removed else "fixed"
+    proof = item["preuves"]
+    proof["apres"] = dict(proof["avant"], casses=0)
+    if removed:
+        proof["demontee"] = dict(proof["avant"])
+    assert finding_info(item)["stage"] == "fixed"
+    page.goto(create().as_uri())
+    assert page.evaluate("proven(data.constats.constats[0])")
+    assert page.locator(".finding-status").first.inner_text() == confirmation_fr
+    choice = page.get_by_role("checkbox", name="Sélectionner C1", exact=True)
+    assert not choice.is_checked()
+    assert page.locator("#copy-selected").is_disabled()
+    choice.check()
+    page.get_by_role("button", name="Voir le prompt", exact=True).click()
+    prompt = page.locator("#prompt-text").input_value()
+    assert confirmation_fr in prompt and "Conserver le brouillon." not in prompt
+    page.get_by_role("button", name="EN", exact=True).click()
+    assert page.locator(".finding-status").first.inner_text() == confirmation_en
+    assert "Keep the draft." not in page.locator("#prompt-text").input_value()
+
+
+def test_report_repair_actions_match_score_across_proof_combinations(report_page):
+    """Check all combinations of status, qualification and proof outcomes in one page."""
+    from itertools import product
+
+    page, payload, _ = report_page
+    original = payload["constats"]["constats"][0]
+    examples = []
+    for status, basis, before, after, control, removed in product(
+        ("observé", "réparé", "fixed", "écarté", "à décider"), ("", "user requirement"),
+        (0, 3), (None, 0, 1, 3), (None, 0, 1), (None, 0, 3)
+    ):
+        item = deepcopy(original)
+        item.update(statut=status, expected_basis=basis)
+        proofs = item["preuves"]
+        proofs["avant"]["casses"] = before
+        for key, failures, source in (
+            ("apres", after, "avant"), ("after_control", control, "temoin"), ("demontee", removed, "avant")
+        ):
+            if failures is not None:
+                proofs[key] = dict(proofs[source], casses=failures)
+        examples.append(item)
+    actual = page.evaluate("items => items.map(f => [repairState(f), needsFix(f)])", examples)
+    for item, observed in zip(examples, actual, strict=True):
+        info = finding_info(item)
+        assert observed == [info["repair"], info["stage"] == "proven"], item
+
+
+def test_translation_index_is_linear_and_keeps_first_match_per_language(report_page):
+    page, _, _ = report_page
+    result = page.evaluate("""() => {
+      let reads = 0;
+      const rows = Array.from({length: 1000}, (_, i) => ({
+        get id() { reads++; return 'C' + i; }, titre: 'Titre ' + i,
+      }));
+      rows.push({id:'C1', titre:'Ignored duplicate'});
+      const english = [{id:'C1', titre:'First'}];
+      for (let i=0; i<1000; i++) {
+        if (translationFor(rows, 'C' + i).titre !== 'Titre ' + i) throw Error('Wrong translation ' + i);
+      }
+      return [reads, translationFor(english,'C1').titre, translationFor(rows,'C1').titre,
+              translationFor({C1:{titre:'Dictionary'}},'C1').titre, translationFor(rows,'missing') ?? null];
+    }""")
+    assert result == [1000, "First", "Titre 1", "Dictionary", None]
+
+
 def test_browser_and_score_agree_on_confirmation(report_page):
     page, payload, _ = report_page
     original = payload["constats"]["constats"][0]
