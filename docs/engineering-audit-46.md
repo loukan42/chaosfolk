@@ -1,13 +1,39 @@
 # Engineering audit #46: evidence and open work
 
-Snapshot: main at [59d84a5] after #57. This is a source inventory, not a
-new benchmark or a request to close [#46]. The main gaps are untested parts
-of multi-fix entries, examples that could be generalized, and the lack of
-a controlled before/after comparison for the full suite. Start with the
-missing state-save and journal failure assertions at line 294, then vary
-dependency versions at line 142 and sanitization inputs at line 131.
+## Regression follow-up
 
-## What was measured
+The tables below retain the original [59d84a5] baseline so that the changelog
+lines and pinned test references remain reproducible. **29 of the original
+42 bullets** now have at least one related Hypothesis property (previously
+21). The other 13 still have only example or integration evidence. These
+are bullet-level counts, not a claim that every behavior is covered. The new
+release-retry note describes the same defect as line 294, not a 43rd
+independent regression.
+
+| Original line | Added coverage | Boundary |
+| ---: | --- | --- |
+| 64 | [Generated user sheets](../tests/test_regression_properties.py#L660) vary user counts, seeds and shell dialects. | Checks rendered guidance, not shell execution. |
+| 131 | [INV-S3 through S5](../tests/test_invariants.py#L837) cover colliding keys, serialized fields, single escaping and repeated redaction. | Extends an already counted bullet. Not a proof for arbitrary text. |
+| 142 | [CLI dependency check](../tests/test_regression_properties.py#L640) compares the exit status and install hint across psutil versions. | Stable numeric versions; synthetic package metadata and browser availability. |
+| 152 | [Recording adapter](../tests/test_audit_regressions.py#L260) translates catalog categories while preserving selection and order. | Mocked API response, not a visual check of the GIF. |
+| 270 | [Stop and resume](../tests/test_audit_regressions.py#L174) vary interruption flags and claim sizes on real SQLite sessions. | Checks reclaim and stale claims, not all process schedules. |
+| 275, 307 | [Public export](../tests/test_audit_regressions.py#L226) checks depth, exclusions, counts, proof deduplication and nested private evidence through `chaosfolk privacy`. | Generated summaries and proof trees; failure injection and reviewed screenshots still use fixtures. |
+| 279 | [Queue pagination](../tests/test_audit_regressions.py#L209) compares bounded pages with the detailed snapshot and checks the default six-browser limit. | Browser-wave timing still uses a real integration test. |
+| 294 | [Command failure histories](../tests/test_browser_resources.py#L205) cover close retries, busy saves, journal-before-flush and peer visibility. | Real locks and journal, synthetic contexts, accelerated timeout and injected commit failures. |
+
+The line 294 property exposed a regression on `da27077`: one failed close
+followed by a successful retry changed the saved path; two failed closes
+produced two journal records. The engine now resumes the interrupted stage
+under the same user lock. The guarantee is scoped to one running engine
+and completed writes, not a process crash or an ambiguous partial write.
+
+Run the follow-up with `python -m pytest -q tests/test_browser_resources.py
+tests/test_audit_regressions.py tests/test_invariants.py
+tests/test_regression_properties.py`. The browser cases need Chromium.
+[Issue #46][#46] still requires the outstanding coverage review and green
+Ubuntu and Windows checks. No new performance comparison is implied.
+
+## What was measured at [59d84a5]
 
 | Scope | Reported before and after | Evidence and limits |
 | --- | --- | --- |
@@ -32,7 +58,7 @@ For a CI change, compare repeated runs of the same suite on the same runner
 image, Python and browser versions, separating installation from pytest and
 checking collected cases and outcomes. Check [post-merge CI] independently.
 
-## Cleanup and invariants
+## Cleanup and invariants at [59d84a5]
 
 - [#55] removed unused selection and quota state, an obsolete inspection
   script and duplicate page checks, and consolidated dispatch. It retained
@@ -45,7 +71,7 @@ checking collected cases and outcomes. Check [post-merge CI] independently.
   each check a fixed example. Generate varying keys, nested strings and
   repeated sanitization before describing those domains as property-tested.
 
-## Changelog coverage
+## Changelog coverage at [59d84a5]
 
 [Changelog] contains 42 top-level bullets under `Security` or `Fixed` at this
 revision. **21** have at least one related generated test, **20** have only

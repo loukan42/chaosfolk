@@ -631,3 +631,44 @@ def test_text_typed_into_sensitive_fields_never_reaches_the_report(secret, label
         decoded = list(spool.events())
     assert secret not in "".join(encoded)
     assert decoded[0]["args"]["texte"] == "[masked]"
+
+
+# Follow-up to #46: exercise the command boundary, not just version_tuple or
+# individual template fragments. No installer or generated command is executed.
+@FAST
+@given(major=st.integers(4, 10), minor=st.integers(0, 100), patch=st.integers(0, 100))
+def test_check_installer_hint_agrees_with_supported_psutil_releases(major, minor, patch):
+    from contextlib import redirect_stdout
+    import io
+    from chaosfolk import cli
+
+    installed = f"{major}.{minor}.{patch}"
+    output = io.StringIO()
+    with (mock.patch("importlib.metadata.version", {"psutil": installed, "playwright": "1.66.0"}.__getitem__),
+          mock.patch("compileall.compile_dir"),
+          mock.patch.object(engine, "agent_installe", return_value=(None, None, "ok")),
+          mock.patch.object(engine, "tester_navigateur", return_value=("synthetic", "1")), redirect_stdout(output)):
+        result = cli.main(["check"])
+    supported = major in {6, 7}
+    assert result == (0 if supported else 1)
+    assert ("psutil : OK" if supported else "psutil : MANQUE") in output.getvalue()
+    assert output.getvalue().count('pip install --upgrade "psutil>=6,<8"') == int(not supported)
+
+
+@SLOW
+@given(shell=st.sampled_from(["powershell", "posix"]), users=st.integers(1, 4), seed=st.integers(1, 1000))
+def test_user_sheet_instructions_match_the_selected_shell(shell, users, seed):
+    from chaosfolk.draw import tirer_horde
+
+    with temporary_folder() as folder:
+        personas, _ = tirer_horde("ux", users, ["Create a project"], seed, {"nom": "Demo"})
+        engine.ecrire_json(folder / "personas.json", personas)
+        opts = SimpleNamespace(dossier=str(folder), donnees="Fake names", interdits="External actions",
+                               budget=20, shell=shell)
+        assert engine.commande_fiches(opts) == 0
+        sheets = list((folder / "fiches").glob("*.md"))
+        assert len(sheets) == users
+        for path in sheets:
+            sheet = path.read_text(encoding="utf-8")
+            assert "--thought 'short reaction'" in sheet and '--thought "' not in sheet
+            assert ("'it''s blocked'" if shell == "powershell" else "'it'\\''s blocked'") in sheet

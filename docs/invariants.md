@@ -142,9 +142,9 @@ the check.
 |---|---|---|---|
 | INV-S1 | A credential-named parameter value, a bearer token and a value under a secret-named key never survive `sanitize`. | property-tested | `test_credential_parameters_are_redacted` |
 | INV-S2 | A private literal never survives in sanitized string values. | property-tested (literals that are not substrings of `[redacted]` or `[email]`) | `test_private_literals_are_removed_from_values` |
-| INV-S3 | A private literal or email address never survives anywhere in a sanitized document. | example-tested (BUG-6 fixed in [#51](https://github.com/loukan42/chaosfolk/issues/51)) | `test_private_literals_are_removed_from_keys` |
-| INV-S4 | The value of a secret-named field is redacted whether the document is structured or serialized. | example-tested (BUG-7 fixed in [#51](https://github.com/loukan42/chaosfolk/issues/51)) | `test_secret_fields_in_serialized_json_are_redacted` |
-| INV-S5 | `sanitize` is idempotent. | example-tested (BUG-8 fixed in [#51](https://github.com/loukan42/chaosfolk/issues/51)) | `test_sanitize_is_idempotent` |
+| INV-S3 | A private literal or email address never survives anywhere in a sanitized document. | property-tested (colliding name and email keys; BUG-6 fixed in [#51](https://github.com/loukan42/chaosfolk/issues/51)) | `test_private_literals_are_removed_from_keys` |
+| INV-S4 | The value of a secret-named field is redacted whether the document is structured or serialized. | property-tested (structured, serialized and escaped once; BUG-7 fixed in [#51](https://github.com/loukan42/chaosfolk/issues/51)) | `test_secret_fields_in_serialized_json_are_redacted` |
+| INV-S5 | `sanitize` is idempotent. | property-tested (credential URL delimiters and suffixes; BUG-8 fixed in [#51](https://github.com/loukan42/chaosfolk/issues/51)) | `test_sanitize_is_idempotent` |
 
 ## Counterexamples
 

@@ -1,9 +1,13 @@
 """Resource release preserves evidence and leaves other users running."""
 import asyncio
+from contextlib import contextmanager
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
+from hypothesis import given, settings, strategies as st
 import pytest
 
 from chaosfolk import engine
@@ -15,12 +19,12 @@ def make_horde(tmp_path):
     return engine.Horde(opts)
 
 
-def fake_world(horde, status="fini"):
+def fake_world(horde, status="fini", hid="h01"):
     async def save_state(path):
         engine.ecrire_json(path, {"cookies": [], "origins": [{"origin": "http://localhost", "localStorage": []}]})
 
     context = SimpleNamespace(on=lambda *_args: None, close=AsyncMock(), storage_state=AsyncMock(side_effect=save_state))
-    world = engine.Monde("h01", context, horde.url, journal=horde.journal)
+    world = engine.Monde(hid, context, horde.url, journal=horde.journal)
     world.statut = status
     world.erreurs_page.append("Synthetic error")
     world.requetes["GET localhost/api"] = 3
@@ -183,3 +187,174 @@ def test_release_closes_only_finished_browser_and_keeps_journal_and_other_contex
         asyncio.run(run())
     finally:
         horde.journal_f.close()
+
+
+@contextmanager
+def isolated_horde():
+    # One fresh journal per generated history, without launching a browser.
+    with TemporaryDirectory() as folder:
+        horde = make_horde(Path(folder))
+        try:
+            yield horde
+        finally:
+            horde.journal_f.close()
+
+
+@settings(deadline=None)
+@given(status=st.sampled_from(["fini", "abandon"]), failures=st.integers(1, 3))
+def test_release_retries_only_the_failed_close(status, failures):
+    with isolated_horde() as horde:
+        world, ctx = fake_world(horde, status)
+        ctx.close.side_effect = [OSError("close failed") for _ in range(failures)] + [None]
+        request = {"cmd": "release", "h": world.id}
+
+        async def run():
+            for _ in range(failures):
+                with pytest.raises(OSError, match="close failed"):
+                    await horde.traiter(request)
+                assert not world.closed and not world.releasing
+                assert world.released_state.is_file()
+                assert len(engine.lire_journal(horde.dossier)) == 1
+            saved = world.released_state
+            assert (await horde.traiter(request))["ok"]
+            assert (await horde.traiter(request))["ok"]
+            assert world.closed and world.released_state == saved
+            assert list(saved.parent.iterdir()) == [saved]
+            copy = horde.dossier / "copy.json"
+            assert (await horde.traiter({"cmd": "save-state", "h": world.id, "fichier": str(copy)}))["ok"]
+            assert json.loads(copy.read_text()) == json.loads(saved.read_text())
+
+        asyncio.run(run())
+        ctx.storage_state.assert_awaited_once()
+        assert ctx.close.await_count == failures + 1
+        event, = engine.lire_journal(horde.dossier)
+        assert event["type"] == "browser-released" and event["h"] == world.id
+        assert horde.dossier / event["state"] == world.released_state
+
+
+@settings(deadline=None)
+@given(attempts=st.integers(1, 4))
+def test_busy_save_preserves_the_lock_and_the_previous_file(attempts):
+    with isolated_horde() as horde:
+        world, ctx = fake_world(horde, "en cours")
+        target = horde.dossier / "copy.json"
+        target.write_text("previous")
+        lock = horde.verrous[world.id]
+        request = {"cmd": "save-state", "h": world.id, "fichier": str(target)}
+        wait_for = asyncio.wait_for
+
+        async def expire(operation, timeout):
+            assert timeout == 10
+            return await wait_for(operation, 0)
+
+        async def run():
+            async with lock:
+                with patch.object(asyncio, "wait_for", expire):
+                    for _ in range(attempts):
+                        result = await horde.traiter(request)
+                        assert not result["ok"] and "occupé" in result["texte"]
+                        assert lock.locked() and target.read_text() == "previous"
+                        ctx.storage_state.assert_not_awaited()
+            assert (await horde.traiter(request))["ok"]
+            assert not lock.locked() and json.loads(target.read_text())["cookies"] == []
+            ctx.storage_state.assert_awaited_once()
+
+        asyncio.run(run())
+
+
+@settings(max_examples=12, deadline=None)
+@given(actions=st.lists(st.sampled_from(["look", "think", "flag"]), min_size=1, max_size=6))
+def test_failed_flush_keeps_the_last_action_in_the_journal(actions):
+    with isolated_horde() as horde:
+        world, _ = fake_world(horde, "en cours")
+
+        async def act(verb):
+            return await horde.traiter({"cmd": "action", "h": world.id, "action": verb, "args": {"texte": "note"}})
+
+        async def run():
+            for action in actions[:-1]:
+                assert (await act(action))["ok"]
+            # Let the real EvidenceStore.flush record a commit failure.
+            connection = Mock()
+            connection.commit.side_effect = OSError("commit failed")
+            world.evidence.connection = connection
+            with pytest.raises(RuntimeError, match="commit failed"):
+                await act(actions[-1])
+            await asyncio.gather(*world.taches)
+            assert world.closed
+            connection.close.assert_called_once()
+
+        asyncio.run(run())
+        *events, error = engine.lire_journal(horde.dossier)
+        assert error["type"] == "evidence-storage-error" and error["collection_stopped"]
+        assert [(e["type"], e["action"], e["n"]) for e in events] == [
+            ("action", action, n) for n, action in enumerate(actions, 1)
+        ]
+
+
+@settings(max_examples=12, deadline=None)
+@given(peers=st.lists(st.integers(1, 1000), min_size=1, max_size=5), data=st.data())
+def test_network_keeps_peers_when_evidence_is_unavailable(peers, data):
+    failed = data.draw(st.integers(0, len(peers)), label="unavailable user")
+    counts = peers[:failed] + [0] + peers[failed:]
+    with isolated_horde() as horde:
+        for index, count in enumerate(counts):
+            world, _ = fake_world(horde, hid=f"h{index:02}")
+            if count:
+                world.requetes["GET localhost/api"] = count
+            else:
+                world.evidence.failure = OSError("disk unavailable")
+        result = asyncio.run(horde.traiter({"cmd": "network"}))
+        assert result["ok"]
+        lines = result["texte"].splitlines()
+        assert len(lines) == len(counts)
+        by_user = {line.split()[0]: line for line in lines}
+        for index, count in enumerate(counts):
+            line = by_user[f"h{index:02}"]
+            if count:
+                assert line.split()[1:] == [str(count), "GET", "localhost/api"]
+            else:
+                assert "disk unavailable" in line
+
+
+def test_release_retries_journal_before_closing_without_recapturing():
+    with isolated_horde() as horde:
+        world, ctx = fake_world(horde)
+        request = {"cmd": "release", "h": world.id}
+
+        async def run():
+            with patch.object(horde, "journal", side_effect=OSError("cannot write")):
+                with pytest.raises(OSError, match="cannot write"):
+                    await horde.traiter(request)
+            ctx.close.assert_not_awaited()
+            assert not world.releasing and world.released_state.is_file()
+            assert (await horde.traiter(request))["ok"]
+
+        asyncio.run(run())
+        ctx.storage_state.assert_awaited_once()
+        ctx.close.assert_awaited_once()
+        event, = engine.lire_journal(horde.dossier)
+        assert horde.dossier / event["state"] == world.released_state
+
+
+def test_release_keeps_browser_if_the_snapshot_became_unreadable():
+    with isolated_horde() as horde:
+        world, ctx = fake_world(horde)
+        ctx.close.side_effect = [OSError("close failed"), None]
+        request = {"cmd": "release", "h": world.id}
+
+        async def run():
+            with pytest.raises(OSError, match="close failed"):
+                await horde.traiter(request)
+            saved = world.released_state.read_bytes()
+            world.released_state.write_bytes(b"partial")
+            result = await horde.traiter(request)
+            assert not result["ok"] and "unreadable" in result["texte"]
+            assert not world.releasing and not world.closed
+            ctx.close.assert_awaited_once()
+            world.released_state.write_bytes(saved)
+            assert (await horde.traiter(request))["ok"]
+
+        asyncio.run(run())
+        ctx.storage_state.assert_awaited_once()
+        assert len(engine.lire_journal(horde.dossier)) == 1

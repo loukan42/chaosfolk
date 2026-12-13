@@ -809,6 +809,7 @@ class Monde:
         self.closed = False
         self.releasing = False
         self.released_state = None
+        self.release_recorded = False
         self.url_app = url_app
         self.origine = urlparse(url_app).netloc
         self.journal = journal or (lambda e: None)
@@ -1915,6 +1916,14 @@ class Horde:
                           "message": str(req.get("message") or "")[:300]})
         return {"ok": True, "texte": ""}
 
+    @staticmethod
+    def _read_release_state(path):
+        with suppress(OSError, ValueError):
+            data = lire_json(path)
+            if isinstance(data, dict):
+                return data
+        return None
+
     async def sauver_etat(self, req):
         m = self.humains[req["h"]]
         fichier = sous_dossier(req["fichier"], self.dossier, "fichier")
@@ -1930,8 +1939,8 @@ class Horde:
             if m.closed:
                 if m.released_state is None:
                     return {"ok": False, "texte": "The browser is closed and has no saved release state."}
-                saved = lire_json(m.released_state, None)
-                if not isinstance(saved, dict):
+                saved = self._read_release_state(m.released_state)
+                if saved is None:
                     return {"ok": False, "texte": f"The saved release state is missing or unreadable: {m.released_state.as_posix()}"}
                 ecrire_json(fichier, saved)
             else:
@@ -1958,16 +1967,22 @@ class Horde:
                 return {"ok": False, "texte": "End pending or active faults before release: " + ", ".join(blocking)}
             if any(not task.done() for task in m.taches):
                 return {"ok": False, "texte": "Wait for this user's background downloads before release."}
-            target = self.dossier / "etats" / "released" / f"{hid}-{secrets.token_hex(8)}.json"
-            target.parent.mkdir(parents=True, exist_ok=True)
+            # A release has three stages under the user's lock. After a failure,
+            # resume at the first unfinished stage rather than snapshotting again.
             m.releasing = True
             try:
-                await borne(m.ctx.storage_state(path=str(target)), DELAI_PANNE)
-                # The state file exists: record it before closing, so a failed
-                # close can be retried without saving a second file.
-                m.released_state = target
-                self.journal({"type": "browser-released", "h": hid,
-                              "state": chemin_relatif(target, self.dossier)})
+                target = m.released_state
+                if target is None:
+                    target = self.dossier / "etats" / "released" / f"{hid}-{secrets.token_hex(8)}.json"
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    await borne(m.ctx.storage_state(path=str(target)), DELAI_PANNE)
+                    m.released_state = target
+                elif self._read_release_state(target) is None:
+                    return {"ok": False, "texte": f"The saved release state is missing or unreadable: {target.as_posix()}"}
+                if not m.release_recorded:
+                    self.journal({"type": "browser-released", "h": hid,
+                                  "state": chemin_relatif(target, self.dossier)})
+                    m.release_recorded = True
                 await m.fermer()
             finally:
                 m.releasing = False

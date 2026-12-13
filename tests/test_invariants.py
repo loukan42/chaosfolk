@@ -831,18 +831,42 @@ def test_private_literals_are_removed_from_values(literal, noise):
     assert literal not in json.dumps(privacy.sanitize(value, [literal]), ensure_ascii=False)
 
 
-def test_private_literals_are_removed_from_keys():
-    """INV-S3: a private literal or an email address never survives anywhere in a sanitized document."""
-    exported = json.dumps(privacy.sanitize({"per_user": {"Alice Martin": 1, "alice@example.com": 2}}, ["Alice Martin"]))
-    assert "Alice Martin" not in exported and "alice@example.com" not in exported
+@QUICK
+@example(["Alice Martin"])
+@given(st.lists(st.from_regex(r"[A-Z][a-z]{3,8} [A-Z][a-z]{3,8}", fullmatch=True), min_size=1, max_size=6, unique=True))
+def test_private_literals_are_removed_from_keys(names):
+    """INV-S3: colliding redactions do not leak names or lose per-user counts."""
+    keys = names + [f"user{i}@example.org" for i in range(len(names))]
+    counts = dict(zip(keys, range(len(keys))))
+    public = privacy.sanitize({"per_user": counts}, names)["per_user"]
+    assert list(public.values()) == list(counts.values())
+    assert all(key not in json.dumps(public) for key in keys)
+    assert list(public) == [base + (f"#{i+1}" if i else "") for base in ("[redacted]", "[email]")
+                            for i in range(len(names))]
 
 
-def test_secret_fields_in_serialized_json_are_redacted():
-    """INV-S4: the value of a secret-named field is redacted whether the document is structured or serialized."""
-    assert "hunter2secret" not in privacy.sanitize('request body: {"password": "hunter2secret"}')
+@QUICK
+@example("password", "hunter2secret", False)
+@given(st.sampled_from(["password", "api_key", "TOKEN", "clientSecret", "jeton"]),
+       st.from_regex(r"private-[a-zA-Z0-9._-]{1,24}", fullmatch=True), st.booleans())
+def test_secret_fields_in_serialized_json_are_redacted(key, secret, compact):
+    """INV-S4: raw, serialized and once-escaped fields keep the same public siblings."""
+    value = {"page": 2, key: secret}
+    expected = {"page": 2, key: "[redacted]"}
+    text = json.dumps(value, separators=(",", ":") if compact else None)
+    assert privacy.sanitize(value) == expected
+    assert json.loads(privacy.sanitize(text)) == expected
+    assert json.loads(json.loads(privacy.sanitize(json.dumps(text)))) == expected
 
 
-def test_sanitize_is_idempotent():
-    """INV-S5: sanitizing an already sanitized export changes nothing."""
-    once = privacy.sanitize("https://app.test/?token=abc123")
+@QUICK
+@example("token", "abc123", "?", "")
+@given(st.sampled_from(["token", "session_id", "pwd", "sig", "access_token"]),
+       st.from_regex(r"[a-zA-Z0-9._-]{1,24}", fullmatch=True), st.sampled_from(["?", "?n=1&", "?n=1;"]),
+       st.sampled_from(["", ")", "]", "&page=3", ";lang=fr"]))
+def test_sanitize_is_idempotent(key, value, prefix, suffix):
+    """INV-S5: repeat exports preserve redaction markers and URL punctuation."""
+    start = f"https://app.test/{prefix}{key}="
+    once = privacy.sanitize(start + value + suffix)
+    assert once == start + "[redacted]" + suffix
     assert privacy.sanitize(once) == once
