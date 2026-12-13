@@ -125,6 +125,8 @@ Each entry explains what the change helps you do and gives an example.
 - Retry `release h01` after a browser-close error without creating another
   state file or repeating a completed journal entry. Previously the retry
   could save a second copy even though the first one was already recorded.
+  Retries and subsequent `save-state` copies now refuse a different snapshot
+  restored at the same path.
   [English](docs/release-notes/release-retry.en.md) · [Français](docs/release-notes/release-retry.fr.md).
 - Durations, scores, project names and origins behave at the edges
   ([#52](https://github.com/loukan42/chaosfolk/issues/52)). `1.005s` is now 1005 ms like `1005ms`, and an

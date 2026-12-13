@@ -809,6 +809,7 @@ class Monde:
         self.closed = False
         self.releasing = False
         self.released_state = None
+        self.release_digest = None
         self.release_recorded = False
         self.url_app = url_app
         self.origine = urlparse(url_app).netloc
@@ -1917,10 +1918,16 @@ class Horde:
         return {"ok": True, "texte": ""}
 
     @staticmethod
-    def _read_release_state(path):
+    def _release_digest(data):
+        # Playwright returns the state it writes. Keep only a fingerprint in
+        # memory; restored copies may differ in whitespace or object key order.
+        canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("ascii")).digest()
+
+    def _read_release_state(self, world):
         with suppress(OSError, ValueError):
-            data = lire_json(path)
-            if isinstance(data, dict):
+            data = lire_json(world.released_state)
+            if isinstance(data, dict) and self._release_digest(data) == world.release_digest:
                 return data
         return None
 
@@ -1939,9 +1946,9 @@ class Horde:
             if m.closed:
                 if m.released_state is None:
                     return {"ok": False, "texte": "The browser is closed and has no saved release state."}
-                saved = self._read_release_state(m.released_state)
+                saved = self._read_release_state(m)
                 if saved is None:
-                    return {"ok": False, "texte": f"The saved release state is missing or unreadable: {m.released_state.as_posix()}"}
+                    return {"ok": False, "texte": f"The saved release state is missing, unreadable or changed: {m.released_state.as_posix()}"}
                 ecrire_json(fichier, saved)
             else:
                 await borne(m.ctx.storage_state(path=str(fichier)), DELAI_PANNE)
@@ -1975,10 +1982,11 @@ class Horde:
                 if target is None:
                     target = self.dossier / "etats" / "released" / f"{hid}-{secrets.token_hex(8)}.json"
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    await borne(m.ctx.storage_state(path=str(target)), DELAI_PANNE)
+                    state = await borne(m.ctx.storage_state(path=str(target)), DELAI_PANNE)
+                    m.release_digest = self._release_digest(state)
                     m.released_state = target
-                elif self._read_release_state(target) is None:
-                    return {"ok": False, "texte": f"The saved release state is missing or unreadable: {target.as_posix()}"}
+                elif self._read_release_state(m) is None:
+                    return {"ok": False, "texte": f"The saved release state is missing, unreadable or changed: {target.as_posix()}"}
                 if not m.release_recorded:
                     self.journal({"type": "browser-released", "h": hid,
                                   "state": chemin_relatif(target, self.dossier)})

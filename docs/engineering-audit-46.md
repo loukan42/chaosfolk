@@ -19,7 +19,7 @@ independent regression.
 | 270 | [Stop and resume](../tests/test_audit_regressions.py#L174) vary interruption flags and claim sizes on real SQLite sessions. | Checks reclaim and stale claims, not all process schedules. |
 | 275, 307 | [Public export](../tests/test_audit_regressions.py#L226) checks depth, exclusions, counts, proof deduplication and nested private evidence through `chaosfolk privacy`. | Generated summaries and proof trees; failure injection and reviewed screenshots still use fixtures. |
 | 279 | [Queue pagination](../tests/test_audit_regressions.py#L209) compares bounded pages with the detailed snapshot and checks the default six-browser limit. | Browser-wave timing still uses a real integration test. |
-| 294 | [Command failure histories](../tests/test_browser_resources.py#L205) cover close retries, busy saves, journal-before-flush and peer visibility. | Real locks and journal, synthetic contexts, accelerated timeout and injected commit failures. |
+| 294 | [Command failure histories](../tests/test_browser_resources.py#L211) cover close retries, busy saves, journal-before-flush and peer visibility. | Real locks and journal, synthetic contexts, accelerated timeout and injected commit failures. |
 
 The line 294 property exposed a regression on `da27077`: one failed close
 followed by a successful retry changed the saved path; two failed closes

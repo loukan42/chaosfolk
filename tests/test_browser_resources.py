@@ -21,7 +21,9 @@ def make_horde(tmp_path):
 
 def fake_world(horde, status="fini", hid="h01"):
     async def save_state(path):
-        engine.ecrire_json(path, {"cookies": [], "origins": [{"origin": "http://localhost", "localStorage": []}]})
+        state = {"cookies": [], "origins": [{"origin": "http://localhost", "localStorage": []}]}
+        engine.ecrire_json(path, state)
+        return state
 
     context = SimpleNamespace(on=lambda *_args: None, close=AsyncMock(), storage_state=AsyncMock(side_effect=save_state))
     world = engine.Monde(hid, context, horde.url, journal=horde.journal)
@@ -144,7 +146,7 @@ def test_release_waits_for_download_and_rejects_new_faults_during_storage_captur
         async def save_state(path):
             with pytest.raises(ValueError, match="released"):
                 await horde.programmer_panne({"type": "offline", "humains": "h01"})
-            await original_save(path)
+            return await original_save(path)
 
         context.storage_state.side_effect = save_state
         assert (await horde.liberer_humain({"h": "h01"}))["ok"]
@@ -179,7 +181,11 @@ def test_release_closes_only_finished_browser_and_keeps_journal_and_other_contex
                 assert len(browser.contexts) == 1
                 assert await horde.humains["h02"].page.title() == "h02"
                 assert engine.lire_journal(tmp_path)[0]["ecran"] == ["Ready"]
-                assert horde.humains["h01"].released_state.is_file()
+                snapshot = horde.humains["h01"].released_state
+                assert snapshot.is_file()
+                copy = tmp_path / "copy.json"
+                assert (await horde.sauver_etat({"h": "h01", "fichier": str(copy)}))["ok"]
+                assert json.loads(copy.read_text()) == json.loads(snapshot.read_text())
             finally:
                 await browser.close()
 
@@ -354,6 +360,42 @@ def test_release_keeps_browser_if_the_snapshot_became_unreadable():
             ctx.close.assert_awaited_once()
             world.released_state.write_bytes(saved)
             assert (await horde.traiter(request))["ok"]
+
+        asyncio.run(run())
+        ctx.storage_state.assert_awaited_once()
+        assert len(engine.lire_journal(horde.dossier)) == 1
+
+
+@pytest.mark.parametrize("replacement", [{"ready": True}, {"cookies": [], "origins": []}])
+def test_release_requires_the_original_snapshot_before_retry_or_copy(replacement):
+    with isolated_horde() as horde:
+        world, ctx = fake_world(horde)
+        ctx.close.side_effect = [OSError("close failed"), None]
+        release = {"cmd": "release", "h": world.id}
+        dest = horde.dossier / "copy.json"
+        copy = {"cmd": "save-state", "h": world.id, "fichier": str(dest)}
+
+        async def run():
+            with pytest.raises(OSError, match="close failed"):
+                await horde.traiter(release)
+            path = world.released_state
+            original = json.loads(path.read_text())
+            engine.ecrire_json(path, replacement)
+            assert not (await horde.traiter(release))["ok"]
+            assert not world.closed and not world.releasing
+            ctx.close.assert_awaited_once()
+
+            # An equivalent backup (different formatting/key order) is fine.
+            path.write_text(json.dumps(dict(reversed(original.items())), indent=4))
+            assert (await horde.traiter(release))["ok"]
+            assert world.closed
+            dest.write_text("keep this")
+            engine.ecrire_json(path, replacement)
+            assert not (await horde.traiter(copy))["ok"]
+            assert dest.read_text() == "keep this"
+            engine.ecrire_json(path, original)
+            assert (await horde.traiter(copy))["ok"]
+            assert json.loads(dest.read_text()) == original
 
         asyncio.run(run())
         ctx.storage_state.assert_awaited_once()
