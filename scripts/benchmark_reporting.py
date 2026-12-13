@@ -9,6 +9,7 @@ import argparse
 from contextlib import redirect_stdout
 from datetime import datetime
 import gc
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -24,6 +25,7 @@ import psutil
 
 from chaosfolk import engine
 from chaosfolk.branding import report_branding
+from chaosfolk.reporting import INDEX_FIELDS
 from chaosfolk.scoring import score_report
 
 
@@ -49,7 +51,7 @@ def baseline_report(folder):
     personas = engine.lire_json(folder / "personas.json", {})
     findings = engine.lire_json(folder / "constats.json", {})
     data = {"config": config, "personas": personas, "coverage": {"requested": [], "results": []},
-            "replay_matrices": [], "journal": journal, "constats": findings,
+            "replay_matrices": [], "navigateurs": None, "journal": journal, "constats": findings,
             "genere": datetime.now().isoformat(timespec="seconds"),
             "application": {"nom": None, "version": None, "url": config.get("url"), "commande": None},
             "horde": "chaosfolk", "constats_infos": engine.infos_constats(folder, findings, events, personas),
@@ -106,6 +108,50 @@ def embedded(path):
     return value
 
 
+def check_evidence(folder, expected, actual):
+    """Compare the synthetic actions, their order, and all metadata except generation time."""
+    if "journal_details" not in actual:
+        if expected != actual:
+            raise ValueError("Inline report evidence differs")
+        return False
+
+    expected, actual = dict(expected), dict(actual)
+    manifest = actual.pop("journal_details")
+    reference, index = expected.pop("journal"), actual.pop("journal")
+    if expected != actual or manifest["proofs"]:
+        raise ValueError("Progressive report metadata differs")
+    if not (manifest["total_events"] == len(index) == len(reference)):
+        raise ValueError("Progressive event count differs")
+    offset = 0
+    for chunk in manifest["chunks"]:
+        identity = chunk["id"]
+        filename = f"assets/journal/{identity}.js"
+        if not re.fullmatch(r"[a-f0-9]{64}", identity) or chunk["file"] != filename:
+            raise ValueError("Unexpected event chunk path")
+        script = (folder / filename).read_text(encoding="utf-8")
+        prefix = f'window.__chaosfolkReceiveDetails("{identity}",JSON.parse('
+        suffix = "));\n"
+        if not script.startswith(prefix) or not script.endswith(suffix):
+            raise ValueError("Unexpected event chunk wrapper")
+        payload = json.loads(script[len(prefix):-len(suffix)])
+        encoded = payload.encode("utf-8")
+        if len(encoded) != chunk["bytes"] or hashlib.sha256(encoded).hexdigest() != identity:
+            raise ValueError("Event chunk content does not match its descriptor")
+        events = json.loads(payload)["events"]
+        if chunk["start"] != offset or not events or len(events) != chunk["count"]:
+            raise ValueError("Event chunk range differs")
+        if events != reference[offset:offset + len(events)]:
+            raise ValueError(f"Event details differ at chunk starting at {offset}")
+        for event in events:
+            summary = {k: event[k] for k in INDEX_FIELDS if k in event}
+            if index[offset] != dict(summary, _detail=offset):
+                raise ValueError(f"Playback index differs at event {offset}")
+            offset += 1
+    if offset != len(reference):
+        raise ValueError("Missing event chunks")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--events", type=int, default=5000)
@@ -138,18 +184,14 @@ def main():
             command = [sys.executable, str(Path(__file__).resolve()), "--worker", variant, "--folder", str(folder)]
             result = subprocess.run(command, capture_output=True, text=True, check=True)
             results[variant] = json.loads(result.stdout)
-        progressive = False
+        modes = set()
         for name in ("report-en.html", "rapport-fr.html", "rapport.html"):
             expected, actual = embedded(root / "baseline" / name), embedded(root / "streamed" / name)
-            if "journal_details" in actual:
-                # Above the inline threshold the streamed report loads events from
-                # assets/journal; compare the metadata and the event count only.
-                progressive = True
-                assert actual.pop("journal_details")["total_events"] == len(expected["journal"]) == len(actual["journal"])
-                expected.pop("journal"), actual.pop("journal")
-            assert expected == actual
+            modes.add(check_evidence(root / "streamed", expected, actual))
+        if len(modes) != 1:
+            raise ValueError("Reports disagree on the loading mode")
         results["evidence_equal"] = True
-        results["progressive_report"] = progressive
+        results["progressive_report"] = modes.pop()
         results["events"] = args.events
         results["screen_bytes_per_event"] = args.screen_bytes
         results["scope"] = "Complete local report generation; synthetic evidence; no model/browser calls. RSS sampled every 5 ms."
