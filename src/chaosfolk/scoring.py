@@ -206,7 +206,10 @@ def score_report(data, *, journal_metrics=None):
     repairable = {item["id"] for item in items if item["stage"] == "proven"}
     if repairable:
         projected_items = [dict(item, repair="complete", stage="fixed", factor=0.15) if item["id"] in repairable else item for item in items]
-        projected_properties = [dict(prop, statut="fixed") if str(prop.get("constat")) in repairable else prop for prop in properties]
+        # Only a failing property is projected as fixed: an untested one stays untested and a passing one
+        # stays passed, so the projection never scores below the current note.
+        projected_properties = [dict(prop, statut="fixed") if str(prop.get("constat")) in repairable
+                                and property_status(prop.get("statut")) == "failed" else prop for prop in properties]
         projected = calculate(projected_items, projected_properties)
         result["after_fix"] = {key: projected[key] for key in ("note", "raw", "cap")}
         result["after_fix"]["projected"] = True

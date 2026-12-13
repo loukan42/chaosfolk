@@ -36,7 +36,7 @@ def limit(low, high):
 
 def origin(url):
     parts = urlsplit(url)
-    return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
+    return parts.scheme, parts.hostname, parts.port if parts.port is not None else (443 if parts.scheme == "https" else 80)
 
 
 async def run(args, folder):

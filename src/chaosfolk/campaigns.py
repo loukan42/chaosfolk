@@ -44,13 +44,23 @@ def home():
 
 def project_name(value):
     name = str(value or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+    # Windows drops a trailing dot, so "shop." would silently share the folder of "shop".
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) or name.endswith("."):
         raise ValueError("Project names use letters, digits, dot, dash or underscore, such as shop-front")
     return name
 
 
 def project_dir(project):
-    folder = home() / "projects" / project_name(project)
+    name = project_name(project)
+    projects = home() / "projects"
+    # Windows and macOS ignore case: "Shop" would open the memory of "shop". Refuse the clash on every system
+    # so a project name means the same folder everywhere.
+    if projects.is_dir():
+        for existing in os.listdir(projects):
+            if existing != name and existing.casefold() == name.casefold():
+                raise ValueError(f"Project {name} differs from the existing project {existing} only by case; "
+                                 f"use {existing} or another name")
+    folder = projects / name
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 

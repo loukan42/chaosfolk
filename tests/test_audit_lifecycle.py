@@ -1,37 +1,73 @@
+import errno
 import json
 from contextlib import suppress
 import os
+from pathlib import Path
 import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import psutil
 import pytest
 
-from chaosfolk import engine, integrations
+from chaosfolk import engine, integrations, private_state
+from chaosfolk.owned_process import OwnedProcess
 from chaosfolk.audit_dashboard import launch, close, make_server
 from chaosfolk.audit_session import Session
+
+
+@pytest.mark.parametrize("exit_code", [0, 7, None])
+def test_poll_retries_windows_status_read_without_hiding_permanent_denial(tmp_path, monkeypatch, exit_code):
+    # Reproduce the CRT's EACCES during publication without starting a process or locking unrelated files.
+    owner = OwnedProcess.__new__(OwnedProcess)
+    owner.status, owner.code = tmp_path / "exit.json", None
+    owner.status.write_text(json.dumps(exit_code), encoding="utf-8")
+    read, attempts = Path.read_text, []
+
+    def disputed(path, *args, **kwargs):
+        if path == owner.status:
+            attempts.append(path)
+            if exit_code is None or len(attempts) == 1:
+                raise PermissionError(errno.EACCES, "exit status temporarily locked")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", disputed)
+    monkeypatch.setattr(private_state, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(private_state, "time", SimpleNamespace(monotonic=iter([0, .1, 1.1]).__next__, sleep=lambda _: None))
+    if exit_code is None:
+        with pytest.raises(PermissionError):
+            owner.poll()
+        assert owner.code is None
+    else:
+        assert owner.poll() == owner.returncode == exit_code
+    assert len(attempts) == 2
 
 
 @pytest.mark.parametrize("finish", ["normal", "timeout", "error"])
 def test_external_runner_reaps_descendants_even_after_parent_exit(tmp_path, finish):
     pid_file = tmp_path / "child.pid"
     script = tmp_path / "runner.py"
-    script.write_text("import json,os,subprocess,sys,time\nfrom pathlib import Path\n"
+    # The runner records the child's PID with its creation time: Windows reuses PIDs quickly, so a bare PID read
+    # after the child was killed can name an unrelated process.
+    script.write_text("import json,os,subprocess,sys,time\nfrom pathlib import Path\nimport psutil\n"
         "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'])\n"
-        f"Path({str(pid_file)!r}).write_text(str(child.pid))\n"
+        f"Path({str(pid_file)!r}).write_text(json.dumps([child.pid, psutil.Process(child.pid).create_time()]))\n"
         "Path(os.environ['CHAOSFOLK_RESULT_PATH']).write_text(json.dumps({'tests':1,'failures':0,'errors':0,'skipped':0}))\n"
         + ("time.sleep(30)\n" if finish == "timeout" else "time.sleep(.1)\n")
         + ("sys.exit(7)\n" if finish == "error" else ""), encoding="utf-8")
     child = None
     try:
         result = integrations.run_external("appium", sys.executable, script, timeout=2)
+        pid, created = json.loads(pid_file.read_text())
         try:
-            child = psutil.Process(int(pid_file.read_text()))
-            assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+            candidate = psutil.Process(pid)
+            if candidate.create_time() == created:
+                child = candidate
+                assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
         except psutil.NoSuchProcess:
             pass
         assert result["status"] == ("passed" if finish == "normal" else "error")
