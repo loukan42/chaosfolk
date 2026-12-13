@@ -1,15 +1,32 @@
 """Exact time-window lookups for repeated fault judgments over sorted actions."""
 from array import array
 from bisect import bisect_left
+import math
 import sqlite3
 
 
-def _sqlite_number(value):
-    """Integers beyond SQLite's 64-bit range become floats: ordering is kept instead of failing.
-    Against stamps inside that range (every journey read back from the report database) it stays exact."""
-    if isinstance(value, int) and not -2**63 <= value < 2**63:
-        return float(value)
-    return value
+def stamp_key(value):
+    """SQLite tuple ordered like a finite JSON number, including integers outside int64.
+
+    Keep native numeric comparisons for ordinary stamps. Outside int64 even a
+    finite binary64 has no fractional bits, so those two bands can use exact
+    decimal integers. The stamp column must have no numeric affinity.
+    """
+    if isinstance(value, str):  # Older reports relied on SQLite coercing numeric text.
+        try:
+            value = int(value)
+        except ValueError:
+            value = float(value)
+    if -2**63 <= value < 2**63:
+        return 0, value
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Non-finite timestamp")
+    return (-1 if value < 0 else 1), str(int(value))
+
+
+def compare_wide_stamps(left, right):
+    left, right = int(left), int(right)
+    return (left > right) - (left < right)
 
 
 class _Journey:
@@ -72,21 +89,21 @@ class _DiskJourney(_Journey):
             for action in actions:
                 self.observe(action)
                 bad = action.get("action") == "giveup" or action.get("action") == "flag" and is_blocking(action.get("gravite"))
-                yield identifier, _sqlite_number(action["t"]), bad
+                yield identifier, *stamp_key(action["t"]), bad
 
-        self.db.executemany("INSERT INTO actions(person,stamp,bad) VALUES (?,?,?)", rows())
+        self.db.executemany("INSERT INTO actions(person,band,stamp,bad) VALUES (?,?,?,?)", rows())
 
     def bad_window(self, start, end, instant):
         if instant:
             row = self.db.execute("""SELECT MAX(bad) FROM
-                (SELECT bad FROM actions WHERE person=? AND stamp>=? ORDER BY stamp,seq LIMIT 10)""",
-                                  (self.identifier, _sqlite_number(start))).fetchone()
+                (SELECT bad FROM actions WHERE person=? AND (band,stamp)>=(?,?) ORDER BY band,stamp,seq LIMIT 10)""",
+                                  (self.identifier, *stamp_key(start))).fetchone()
         else:
-            sql = "SELECT 1 FROM actions WHERE person=? AND bad=1 AND stamp>=?"
-            values = [self.identifier, _sqlite_number(start)]
+            sql = "SELECT 1 FROM actions WHERE person=? AND bad=1 AND (band,stamp)>=(?,?)"
+            values = [self.identifier, *stamp_key(start)]
             if end is not None:
-                sql += " AND stamp<=?"
-                values.append(_sqlite_number(end + 30000))
+                sql += " AND (band,stamp)<=(?,?)"
+                values.extend(stamp_key(end + 30000))
             row = self.db.execute(sql + " LIMIT 1", values).fetchone()
         return bool(row and row[0])
 
@@ -115,9 +132,11 @@ class FaultIndex:
                     self.db.execute("PRAGMA cache_size=-1024")
                     self.db.execute("PRAGMA journal_mode=OFF")
                     self.db.execute("PRAGMA synchronous=OFF")
-                    self.db.execute("CREATE TABLE actions (seq INTEGER PRIMARY KEY, person INTEGER, stamp NUMERIC, bad INTEGER)")
-                    self.db.execute("CREATE INDEX actions_time ON actions(person,stamp,seq)")
-                    self.db.execute("CREATE INDEX actions_bad ON actions(person,bad,stamp)")
+                    self.db.create_collation("wide_stamp", compare_wide_stamps)
+                    self.db.execute("CREATE TABLE actions (seq INTEGER PRIMARY KEY, person INTEGER, "
+                                    "band INTEGER, stamp COLLATE wide_stamp, bad INTEGER)")
+                    self.db.execute("CREATE INDEX actions_time ON actions(person,band,stamp,seq)")
+                    self.db.execute("CREATE INDEX actions_bad ON actions(person,bad,band,stamp)")
                 journey = _DiskJourney(self.db, len(self.journeys), actions, self.is_blocking)
             else:
                 journey = _MemoryJourney(actions, self.is_blocking)

@@ -9,6 +9,8 @@ import shutil
 import sqlite3
 import tempfile
 
+from .fault_index import compare_wide_stamps, stamp_key
+
 INLINE_JOURNAL_BYTES = 4 * 1024 * 1024
 DETAIL_CHUNK_BYTES = 256 * 1024
 DETAIL_CHUNK_EVENTS = 128
@@ -53,23 +55,28 @@ def write_detail_chunk(folder, payload):
     relative = f"assets/journal/{identity}.js"
     target = Path(folder) / relative
     target.parent.mkdir(parents=True, exist_ok=True)
-    # Content-addressed: an existing file with this name already holds this payload.
-    if not target.is_file():
-        # JSON.parse prevents object-literal __proto__ semantics. No supplied text
-        # becomes code; scripts are used so reports also work from file:// URLs.
-        script = ("window.__chaosfolkReceiveDetails(" + json.dumps(identity) + ",JSON.parse("
-                  + _encoder().encode(payload).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "));\n")
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=target.parent,
-                                             prefix=".details-", suffix=".tmp", delete=False) as stream:
-                temporary = Path(stream.name)
-                stream.write(script)
-            temporary.replace(target)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-    return {"id": identity, "file": relative, "bytes": len(encoded)}
+    descriptor = {"id": identity, "file": relative, "bytes": len(encoded)}
+    # JSON.parse keeps the payload as data; scripts also work from file:// URLs.
+    literal = _encoder().encode(payload).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    script = f'window.__chaosfolkReceiveDetails("{identity}",JSON.parse({literal}));\n'.encode("utf-8")
+    # The name identifies the expected payload, not the current bytes on disk.
+    try:
+        with target.open("rb") as current:
+            if current.read(len(script) + 1) == script:
+                return descriptor
+    except FileNotFoundError:
+        pass
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=target.parent, prefix=".details-",
+                                         suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(script)
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return descriptor
 
 
 def prepare_browser_data(folder, data, journal):
@@ -174,15 +181,17 @@ class JournalSpool:
             self.db.execute("PRAGMA temp_store=FILE")
             self.db.execute("PRAGMA journal_mode=OFF")
             self.db.execute("PRAGMA synchronous=OFF")
-            self.db.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT, human TEXT, stamp REAL, scout INTEGER, "
+            self.db.create_collation("wide_stamp", compare_wide_stamps)
+            self.db.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT, human TEXT, "
+                            "band INTEGER, stamp COLLATE wide_stamp, scout INTEGER, "
                             "action_key TEXT, anomaly TEXT UNIQUE, count INTEGER, verb TEXT, outcome TEXT, severity TEXT, "
                             "summary TEXT, payload TEXT)")
             self.db.executemany(
-                "INSERT INTO events(kind,human,stamp,scout,action_key,anomaly,count,verb,outcome,severity,summary,payload) "
-                "VALUES (?,?,?,?,?,?,1,?,?,?,?,?) ON CONFLICT(anomaly) DO UPDATE SET count=count+1",
+                "INSERT INTO events(kind,human,band,stamp,scout,action_key,anomaly,count,verb,outcome,severity,summary,payload) "
+                "VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?) ON CONFLICT(anomaly) DO UPDATE SET count=count+1",
                 self._rows(events, collapse_anomalies))
             # (kind, human) serves kind-only and per-user queries; the action key resolves finding references.
-            self.db.execute("CREATE INDEX events_kind_human ON events(kind,human,stamp,seq)")
+            self.db.execute("CREATE INDEX events_kind_human ON events(kind,human,band,stamp,seq)")
             self.db.execute("CREATE INDEX events_action_key ON events(action_key,seq)")
             self.db.commit()
         except BaseException:
@@ -213,7 +222,8 @@ class JournalSpool:
             if "erreur" in event:
                 summary["erreur"] = bool(event["erreur"])
             severity = event.get("gravite")
-            yield (kind, event.get("h"), event.get("t") or 0, bool(_SCOUT(str(event.get("h", "")))), action_key, anomaly,
+            yield (kind, event.get("h"), *stamp_key(event.get("t") or 0), bool(_SCOUT(str(event.get("h", "")))),
+                   action_key, anomaly,
                    event.get("action"), event.get("resultat"), severity if isinstance(severity, str) else dumps(severity),
                    dumps(summary), dumps(event))
 
@@ -249,7 +259,7 @@ class JournalSpool:
         if scored:
             conditions.append("scout=0")
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
-        order = "stamp,seq" if chronological else "seq"
+        order = "band,stamp,seq" if chronological else "seq"
         with closing(self.db.execute(f"SELECT payload,anomaly,count FROM events{where} ORDER BY {order}", values)) as rows:
             for payload, anomaly, count in rows:
                 event = json.loads(payload)
@@ -261,10 +271,12 @@ class JournalSpool:
 
     def scored_actions(self, human):
         """The fields fault judgments read, in chronological order, without decoding payloads."""
-        sql = "SELECT stamp,verb,outcome,severity FROM events WHERE kind='action' AND human=? AND scout=0 ORDER BY stamp,seq"
+        sql = ("SELECT band,stamp,verb,outcome,severity FROM events WHERE kind='action' AND human=? "
+               "AND scout=0 ORDER BY band,stamp,seq")
         with closing(self.db.execute(sql, (human,))) as rows:
-            for stamp, verb, outcome, severity in rows:
-                yield {"t": stamp, "action": verb, "resultat": outcome, "gravite": severity}
+            for band, stamp, verb, outcome, severity in rows:
+                yield {"t": int(stamp) if band else stamp, "action": verb,
+                       "resultat": outcome, "gravite": severity}
 
     def action_urls(self, references):
         found = {}
@@ -281,11 +293,10 @@ class JournalSpool:
     def scoring_metrics(self):
         from .scoring import console_penalty, fault_pillar
         users = [row[0] for row in self.db.execute(
-            "SELECT human FROM events WHERE kind='action' AND scout=0 AND human IS NOT NULL AND human!='' "
-            "GROUP BY human ORDER BY MIN(stamp),MIN(seq)")]
+            "SELECT DISTINCT human FROM events WHERE kind='action' AND scout=0 AND human IS NOT NULL AND human!=''")]
         by_user = _UserActions(self, users)
         completed = sum(self.db.execute(
-            "SELECT verb FROM events WHERE kind='action' AND human=? ORDER BY stamp DESC,seq DESC LIMIT 1",
+            "SELECT verb FROM events WHERE kind='action' AND human=? ORDER BY band DESC,stamp DESC,seq DESC LIMIT 1",
             (human,)).fetchone()[0] == "done" for human in users)
         faults = self.events(kind=("panne-debut", "panne-fin"), scored=True, chronological=True)
         return {"fault": fault_pillar(faults, by_user, storage="disk"), "missions": 10 * completed / len(users) if users else 0,

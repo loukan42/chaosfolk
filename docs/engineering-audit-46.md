@@ -1,5 +1,15 @@
 # Engineering audit #46: evidence and open work
 
+## Offline report follow-up
+
+[Report integrity tests](../tests/test_report_integrity.py) extend line 302
+below: adjacent integer stamps can differ in Python but tie after conversion
+to a SQLite REAL. The generated cases compare stable chronology, final action
+and fault boundaries, including timestamps outside int64. Separate tests
+damage local detail files, retry publication and check the restored bytes.
+These are additional cases, not new coverage of the original 13 gaps. They
+do not establish JavaScript number precision or atomicity across all files.
+
 ## Regression follow-up
 
 The tables below retain the original [59d84a5] baseline so that the changelog

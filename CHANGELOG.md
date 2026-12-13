@@ -122,6 +122,11 @@ Each entry explains what the change helps you do and gives an example.
 
 ### Fixed
 
+- Rebuild damaged local detail files when regenerating reports, even if the
+  file size is unchanged. Keep intact files and their existing paths.
+- Preserve exact event order in disk-backed scoring. A final action one tick
+  after 2^53 no longer ties with its predecessor, and timestamps beyond
+  signed 64-bit bounds work in both the journal and the fault index.
 - Retry `release h01` after a browser-close error without creating another
   state file or repeating a completed journal entry. Previously the retry
   could save a second copy even though the first one was already recorded.
