@@ -96,8 +96,10 @@ class OwnedProcess:
 
     def poll(self):
         if self.code is None:
+            # Windows may expose the renamed file before the helper releases its handle.
+            from .private_state import read_json
             try:
-                self.code = json.loads(self.status.read_text(encoding="utf-8"))
+                self.code = read_json(self.status)
             except FileNotFoundError:
                 self.code = self.process.poll()
         return self.code

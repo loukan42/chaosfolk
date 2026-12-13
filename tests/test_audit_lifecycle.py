@@ -1,19 +1,50 @@
+import errno
 import json
 from contextlib import suppress
 import os
+from pathlib import Path
 import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import psutil
 import pytest
 
-from chaosfolk import engine, integrations
+from chaosfolk import engine, integrations, private_state
+from chaosfolk.owned_process import OwnedProcess
 from chaosfolk.audit_dashboard import launch, close, make_server
 from chaosfolk.audit_session import Session
+
+
+@pytest.mark.parametrize("exit_code", [0, 7, None])
+def test_poll_retries_windows_status_read_without_hiding_permanent_denial(tmp_path, monkeypatch, exit_code):
+    # Reproduce the CRT's EACCES during publication without starting a process or locking unrelated files.
+    owner = OwnedProcess.__new__(OwnedProcess)
+    owner.status, owner.code = tmp_path / "exit.json", None
+    owner.status.write_text(json.dumps(exit_code), encoding="utf-8")
+    read, attempts = Path.read_text, []
+
+    def disputed(path, *args, **kwargs):
+        if path == owner.status:
+            attempts.append(path)
+            if exit_code is None or len(attempts) == 1:
+                raise PermissionError(errno.EACCES, "exit status temporarily locked")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", disputed)
+    monkeypatch.setattr(private_state, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(private_state, "time", SimpleNamespace(monotonic=iter([0, .1, 1.1]).__next__, sleep=lambda _: None))
+    if exit_code is None:
+        with pytest.raises(PermissionError):
+            owner.poll()
+        assert owner.code is None
+    else:
+        assert owner.poll() == owner.returncode == exit_code
+    assert len(attempts) == 2
 
 
 @pytest.mark.parametrize("finish", ["normal", "timeout", "error"])
