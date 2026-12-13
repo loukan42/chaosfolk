@@ -188,8 +188,8 @@ def test_disk_fault_index_matches_memory_with_out_of_range_action_stamps(case):
     assert judge("disk", by_user, faults) == judge("memory", by_user, faults)
 
 
-# Journeys read back from the report database always have stamps inside SQLite's integer range; only the
-# fault window bounds can fall outside it. Against such stamps the disk index must answer exactly.
+# First exercise out-of-range fault bounds against ordinary int64 actions. test_report_integrity.py
+# also checks the case where both the action and the bounds are beyond SQLite's integer range.
 in_range_stamps = st.one_of(st.integers(0, 200_000), st.integers(2**63 - 50, 2**63 - 1), st.integers(-2**63, -2**63 + 50))
 
 
