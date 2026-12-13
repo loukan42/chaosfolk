@@ -11,10 +11,21 @@ try { draft = JSON.parse(sessionStorage.getItem(draftKey) || "{}"); } catch (_) 
 if (!draft || typeof draft !== "object" || Array.isArray(draft)) draft = {};
 if (Object.keys(draft).length) $("limits").closest("details").open = true;
 const limitFields = {minutes:"max_seconds", actions:"max_actions", tokens:"max_tokens", browsers:"max_browsers"};
+function hasDraft() { return Object.keys(draft).length > 0; }
+function canStart(status, dirty, saving, stoppingNow, isClosed) {
+  return (status === "ready" || status === "stopped") && !dirty && !saving && !stoppingNow && !isClosed;
+}
+function secondsFromMinutes(value) {
+  const seconds = Number(value) * 60, rounded = Math.round(seconds);
+  return Number.isSafeInteger(rounded) && rounded > 0 && Math.abs(seconds - rounded) <= 1e-8 ? rounded : null;
+}
 function saveDraft() {
   try { sessionStorage.setItem(draftKey, JSON.stringify(draft)); } catch (_) { /* Keep edits in memory. */ }
-  $("limits-note").textContent = Object.keys(draft).length ? "Modifications non enregistrées." : "";
-  $("discard-limits").hidden = !Object.keys(draft).length;
+  const dirty = hasDraft();
+  $("limits-note").textContent = dirty ? "Modifications non enregistrées. Enregistrez ou annulez les limites avant de démarrer ou de reprendre." : "";
+  $("discard-limits").hidden = !dirty;
+  $("start").disabled = !canStart(state?.config.state, dirty, busy, stopping, closed);
+  $("limits-pending").hidden = !dirty;
 }
 const size = 15, ranks = {quick: 1, standard: 2, deep: 3};
 const names = {pending:"À faire",running:"En cours",measured:"À confirmer",blocked:"Bloqué",passed:"Réussi",failed:"Échec observé",inconclusive:"Non concluant","needs-discovery":"À explorer","not-applicable":"Non applicable","review-context":"Contexte à revoir","excluded-by-user":"Retiré par vous","outside-depth":"Autre niveau"};
@@ -74,7 +85,7 @@ function render(value, updateRows = true) {
   $("actions").textContent = format(c.actions) + (c.limits.max_actions ? ` / ${format(c.limits.max_actions)}` : "");
   $("tokens").textContent = c.usage.tokens === null ? "Indisponible" : format(c.usage.tokens) + (c.limits.max_tokens ? ` / ${format(c.limits.max_tokens)}` : "");
   $("usage-note").textContent = c.usage.updated ? `Mesures hôte reçues à ${new Date(c.usage.updated * 1000).toLocaleTimeString("fr-FR")}. ${c.usage.complete ? "" : "Couverture incomplète des agents."}` : "Aucune mesure de tokens reçue de l’hôte. Aucune estimation n’est affichée.";
-  $("start").disabled = running || busy || stopping; $("stop").disabled = (!running && pendingPath !== "start") || stopping;
+  $("stop").disabled = (!running && pendingPath !== "start") || stopping;
   $("stop").textContent = stopping ? "Arrêt en cours…" : "Arrêter l’audit";
   $("reset").disabled = busy; $("limits").querySelector("button[type=submit]").disabled = busy;
   $("close-dashboard").disabled = busy || stopping;
@@ -98,10 +109,16 @@ function render(value, updateRows = true) {
 async function mutate(path, body, submitted) {
   const isStop = path === "stop";
   if (closed || (isStop ? stopping : busy || stopping)) return;
+  if (path === "start" && !canStart(state?.config.state, hasDraft(), busy, stopping, closed)) return;
   if (isStop) stopping = true;
   else {busy = true; pendingPath = path; document.body.classList.add("busy");}
   if (state) render(state, false);
-  if (!isStop) document.querySelectorAll("#tests input").forEach(input => input.disabled = true);
+  if (!isStop) {
+    // These controls no longer reflect the cached rows (including a native checkbox toggle).
+    // Always restore them from the last acknowledged state, even on a failed request + HTTP 204.
+    lastTable = "";
+    document.querySelectorAll("#tests input").forEach(input => input.disabled = true);
+  }
   $("operation").textContent = stopping ? "Arrêt demandé…" : "Enregistrement en cours…";
   error("");
   try {
@@ -150,7 +167,19 @@ $("limits").addEventListener("input", event => { if (limitFields[event.target.na
 $("limits").addEventListener("submit", event => {
   event.preventDefault();
   const submitted = {...draft}, limits = {};
-  for (const [field, value] of Object.entries(submitted)) if (limitFields[field]) limits[limitFields[field]] = value ? Number(value) * (field === "minutes" ? 60 : 1) : null;
+  for (const [field, value] of Object.entries(submitted)) {
+    if (!limitFields[field]) continue;
+    const number = value ? Number(value) : null;
+    if (field === "minutes" && number !== null) {
+      // The CLI stores whole seconds, including durations shorter than a minute.
+      const seconds = secondsFromMinutes(number);
+      if (seconds === null) {
+        error("Indiquez une durée positive en minutes, à la seconde près (exemple : 1,5 pour 90 secondes).");
+        return;
+      }
+      limits.max_seconds = seconds;
+    } else limits[limitFields[field]] = number;
+  }
   if (Object.keys(limits).length) mutate("selection", {limits}, submitted);
 });
 $("discard-limits").addEventListener("click", () => {draft = {}; saveDraft(); if (state) render(state);});
