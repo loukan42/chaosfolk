@@ -59,20 +59,21 @@ class ScoringProjectionProperties(unittest.TestCase):
             self.assertTrue(result["provisional"])
 
     def test_only_unique_references_can_project_a_property_repair(self):
-        for suffix, status, multiplicity in itertools.product(range(8), ("passed", "failed", "fixed", "untested"), (1, 2, 3)):
+        statuses = ("passed", "failed", "fixed", "untested")
+        for suffix, property_state, multiplicity in itertools.product(range(8), statuses, (1, 2, 3)):
             identifier = f"C{suffix}"
             proven = {"id": identifier, "gravite": "minor", "qualification": "defect",
                       "expected_basis": "fixture assertion", "preuves": {"avant": series(3)}}
             # A different row with the same identifier must not be rewritten or imply a repair.
             other = {"id": identifier, "qualification": "suggestion", "gravite": "blocking"}
             findings = [proven] + [other] * (multiplicity - 1)
-            raw = score(findings, [{"constat": identifier, "statut": status}])
-            unrelated = score(findings, [{"constat": "other", "statut": status}])
-            with self.subTest(suffix=suffix, status=status, multiplicity=multiplicity):
+            raw = score(findings, [{"constat": identifier, "statut": property_state}])
+            unrelated = score(findings, [{"constat": "other", "statut": property_state}])
+            with self.subTest(suffix=suffix, status=property_state, multiplicity=multiplicity):
                 self.assertEqual(raw["note"], unrelated["note"])
                 self.assertEqual(raw["cap"], unrelated["cap"])
                 self.assertEqual(raw["after_fix"]["cap"], unrelated["after_fix"]["cap"])
-                if multiplicity == 1 and status == "failed":
+                if multiplicity == 1 and property_state == "failed":
                     self.assertGreater(raw["after_fix"]["raw"], unrelated["after_fix"]["raw"])
                 else:
                     self.assertEqual(raw["after_fix"]["raw"], unrelated["after_fix"]["raw"])

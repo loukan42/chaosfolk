@@ -63,7 +63,8 @@ def test_invalid_duplicate_is_not_equal_to_one(field, bad, storage):
 def run_cli(path, storage, limit, *costs):
     rows = [json.dumps(event(i, None)).replace("null", cost) for i, cost in enumerate(costs)]
     path.write_text("\n".join(rows + [rows[0]]), encoding="utf-8")
-    return cli.main(["usage", "--input", str(path), "--max-cost", limit, "--dedup-storage", storage])
+    # Bind the value explicitly: Python 3.12 otherwise treats -1e-400 as a flag.
+    return cli.main(["usage", "--input", str(path), f"--max-cost={limit}", "--dedup-storage", storage])
 
 
 @pytest.mark.parametrize("storage", ["memory", "disk"])
@@ -85,7 +86,9 @@ def test_cli_preserves_exact_literals_and_refuses_excessive_scale(tmp_path, caps
     assert run_cli(path, storage, "1e-4097", "0") == 2
     for invalid in ("-1e-400", "NaN", "Infinity", "1e309"):
         assert run_cli(path, storage, "1", invalid) == 2
+        assert "usage: cost must be finite and non-negative" in capsys.readouterr().out
         assert run_cli(path, storage, invalid, "0") == 2
+        assert "max-cost must be finite and non-negative" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("storage", ["memory", "disk"])
