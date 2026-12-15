@@ -19,6 +19,8 @@ def file_hash(path):
 
 
 def trial_counts(series):
+    if not isinstance(series, dict):
+        return None
     requested, valid, failed = (series.get(k) for k in ("demandes", "fois", "casses"))
     if any(type(x) is not int for x in (requested, valid, failed)) or not 0 <= failed <= valid <= requested:
         return None
@@ -184,10 +186,13 @@ def manifest(scenario, directory, browser, environment, source=None):
 
 
 def matrix_summary(cells):
+    from .scoring import complete
+
     counts = {key: trial_counts(value) for key, value in cells.items()}
-    expected = {f"{journey}/{mode}" for journey in ("observed", "reference")
-                for mode in ("with_faults", "without_faults")}
-    if counts.keys() != expected or any(value is None or value["invalid"] or not value["valid"] for value in counts.values()):
+    expected = {f"{journey}/{kind}": mode for journey in ("observed", "reference")
+                for kind, mode in (("with_faults", "traitement"), ("without_faults", "temoin"))}
+    if counts.keys() != expected.keys() or not all(
+            complete(cells[key], mode, matrix=True) for key, mode in expected.items()):
         status = "inconclusive"
     elif any(0 < value["failures"] < value["valid"] for value in counts.values()):
         status = "intermittent"

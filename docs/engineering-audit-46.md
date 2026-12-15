@@ -7,15 +7,15 @@ below: adjacent integer stamps can differ in Python but tie after conversion
 to a SQLite REAL. The generated cases compare stable chronology, final action
 and fault boundaries, including timestamps outside int64. Separate tests
 damage local detail files, retry publication and check the restored bytes.
-These are additional cases, not new coverage of the original 13 gaps. They
+These are additional cases for an already covered bullet. They
 do not establish JavaScript number precision or atomicity across all files.
 
 ## Regression follow-up
 
 The tables below retain the original [59d84a5] baseline so that the changelog
-lines and pinned test references remain reproducible. **29 of the original
+lines and pinned test references remain reproducible. **30 of the original
 42 bullets** now have at least one related Hypothesis property (previously
-21). The other 13 still have only example or integration evidence. These
+29). The other 12 still have only example or integration evidence. These
 are bullet-level counts, not a claim that every behavior is covered. The new
 release-retry note describes the same defect as line 294, not a 43rd
 independent regression.
@@ -154,7 +154,7 @@ tested behaviors. One bullet may describe several independent failures.
 | 324 | Lease renewal and stale releases | [R][regression_properties]:444 | [resource_audit][resource_audit]:122,139 | Generated attempt identities plus concrete renewal timing. |
 | 326 | Invalid MCP names and OAuth redaction | [R][regression_properties]:320,87 | [security_audit][security_audit]:16,131 | Generated names and credential positions; the stdio fixture checks process continuity. |
 | 328 | Skill identity, staging and rollback | [R][regression_properties]:338 | [security_audit][security_audit]:62,79,96 | Generated frontmatter names. Interrupted publication and rollback require filesystem failure injection. |
-| 330 | Timeout with inherited output and event selection | - | [security_audit][security_audit]:215,246; [report_ui][report_ui]:299 | **Gap:** complementary process fixtures do not establish every combined timeout/pipe case. Browser selection uses examples, not generated journal orderings. |
+| 330 | Timeout with inherited output and event selection | [Generated event selection](../tests/test_report_selection_properties.py) | [security_audit][security_audit]:215,246; [report_ui][report_ui]:299 | **Gap:** complementary process fixtures do not establish every combined timeout/pipe case. The new Node fixture covers selection with out-of-order/tied times and synthetic controls, not browser rendering or the timeout. |
 
 [59d84a5]: https://github.com/loukan42/chaosfolk/commit/59d84a513ee0e37b44aae0c994ad366554d0aecf
 [#46]: https://github.com/loukan42/chaosfolk/issues/46

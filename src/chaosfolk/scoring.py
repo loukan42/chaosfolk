@@ -3,6 +3,7 @@
 This is a report heuristic, not a probability of correctness or total coverage.
 Actual results and an optional modeled after-fix projection stay separate.
 """
+from collections import Counter
 import math
 import re
 import unicodedata
@@ -21,10 +22,16 @@ def severity(value):
     return "minor"
 
 
+_NOT_FIXED = re.compile(r"\b(?:(?:non|not)\W*(?:repar\w*|repaired|fixed)|unfixed|unrepaired)\b")
+_NOT_PASSED = re.compile(r"\b(?:non|not)\W*(?:tenu\w*|passed|holds)\b")
+
+
 def status(value):
     value = normalized(value)
     if re.search(r"non\W*reprodu|ecart|rejet|excluded|rejected|not\W*reprodu", value):
         return "excluded"
+    if _NOT_FIXED.search(value):
+        return "observed"
     if re.search(r"repar|fixed|repaired", value):
         return "fixed"
     if re.search(r"decid|trancher|decision", value):
@@ -34,22 +41,31 @@ def status(value):
     return "observed"
 
 
-def complete(series, mode):
-    """A summary must identify the right series and every requested trial."""
-    if (not isinstance(series, dict) or series.get("introuvable") or series.get("mode") != mode
-            or series.get("trial_integrity") is False):
+def complete(series, mode, *, matrix=False):
+    """Scored proof needs three trials. A descriptive matrix can report one, with mode implicit in the cell key."""
+    if (not isinstance(series, dict) or series.get("introuvable") or series.get("trial_integrity", True) is not True
+            or series.get("mode", mode if matrix else None) != mode):
         return False
     count, requested, failed = (series.get(key) for key in ("fois", "demandes", "casses"))
-    counts_ok = (type(count) is int and type(requested) is int and type(failed) is int
-                 and count >= 3 and count == requested and 0 <= failed <= count)
-    if not counts_ok:
+    if not (type(count) is int and type(requested) is int and type(failed) is int
+            and count >= (1 if matrix else 3) and count == requested and 0 <= failed <= count):
         return False
-    if "essais" in series:
-        trials = series["essais"]
-        return (isinstance(trials, list) and len(trials) == count
-                and all(isinstance(t, dict) and type(t.get("ok")) is bool and not t.get("divergence") for t in trials)
-                and sum(t["ok"] is False for t in trials) == failed)
-    return True
+    if "essais" not in series:
+        return True
+    trials = series["essais"]
+    if not isinstance(trials, list) or len(trials) != count:
+        return False
+    failures = 0
+    for trial in trials:
+        if (not isinstance(trial, dict) or type(trial.get("ok")) is not bool
+                or trial.get("divergence") or trial.get("rejeu_impossible")):
+            return False
+        if "preparation" in trial:
+            prep = trial["preparation"]
+            if not isinstance(prep, dict) or prep.get("status") not in ("browser-only", "reset-verified"):
+                return False
+        failures += not trial["ok"]
+    return failures == failed
 
 
 def passes(series, mode="traitement"):
@@ -107,6 +123,10 @@ def property_status(value):
     value = normalized(value)
     if re.search(r"non\W*test|not\W*test|untested", value):
         return "untested"
+    if _NOT_PASSED.search(value):
+        return "failed"
+    if _NOT_FIXED.search(value):
+        return "untested"
     if re.search(r"repar|fixed|repaired", value):
         return "fixed"
     if re.search(r"cass|^ko|echou|failed|broken", value):
@@ -126,8 +146,11 @@ def console_penalty(journal):
         if any(re.search(pattern, message) for pattern in noise) or event.get("induite") or event.get("apres"):
             continue
         weight = 2 if genre in ("erreur-js", "crash") else 1 if genre == "console" else 2 if genre == "http" and re.match(r"5\d\d", message) else 0
+        if not weight:
+            continue
         normalized_message = re.sub(r"\d{3,}", "N", re.sub(r"(?:https?|wss?)://[^ ]+", "URL", message.split("\n")[0]))[:180]
-        groups[(genre, normalized_message)] = weight
+        key = (genre, normalized_message)
+        groups[key] = max(weight, groups.get(key, 0))
     return sum(groups.values())
 
 
@@ -155,11 +178,20 @@ def fault_pillar(journal, by_user, *, storage="memory"):
     return {"id": "faults", "value": 15 * sum(judged) / len(judged), "max": 15} if judged else None
 
 
+def _reference(value):
+    if type(value) is int or (isinstance(value, str) and value.strip()):
+        return str(value)
+    return None
+
+
 def score_report(data, *, journal_metrics=None):
     report = data.get("constats") or {}
     reviewed = isinstance(report.get("constats"), list)
     findings = [finding for finding in report.get("constats", []) if isinstance(finding, dict)]
-    properties = [prop for prop in report.get("proprietes", []) if isinstance(prop, dict)]
+    properties = [(property_status(prop.get("statut")), _reference(prop.get("constat")))
+                  for prop in report.get("proprietes", []) if isinstance(prop, dict)]
+    property_counts = Counter(state for state, _ in properties)
+    tested = len(properties) - property_counts["untested"]
     if journal_metrics is None:
         journal = [dict(event, t=event.get("t") or 0) for event in data.get("journal", [])
                    if isinstance(event, dict) and not re.fullmatch(r"e\d+", str(event.get("h", "")))]
@@ -177,21 +209,21 @@ def score_report(data, *, journal_metrics=None):
     console_errors = journal_metrics["console_errors"]
     console = 5 * math.exp(-console_errors / 4)
     weights = {"blocking": 10, "annoying": 4, "minor": 1}
-    has_evidence = bool(findings or journal_metrics["has_actions"] or any(property_status(p.get("statut")) != "untested" for p in properties) or console_errors or fault)
+    has_evidence = bool(findings or journal_metrics["has_actions"] or tested or console_errors or fault)
     provisional = not reviewed or not has_evidence or any(item["stage"] == "pending" for item in items)
     audit = data.get("audit_session")
     if isinstance(audit, dict):
         provisional = provisional or audit.get("completion") != "complete"
         if not audit.get("tested"):
             has_evidence = False
+            provisional = True
 
-    def calculate(scored_items, scored_properties):
+    def calculate(scored_items, fixed_properties):
         penalty = sum(weights[item["severity"]] * item["factor"] for item in scored_items)
         pillars = [{"id": "defects", "value": 50 * math.exp(-penalty / 30), "max": 50}]
-        tested = [property_status(prop.get("statut")) for prop in scored_properties if property_status(prop.get("statut")) != "untested"]
         if tested:
-            passed = tested.count("passed") + 0.8 * tested.count("fixed")
-            pillars.append({"id": "properties", "value": 20 * passed / len(tested), "max": 20})
+            passed = property_counts["passed"] + 0.8 * fixed_properties
+            pillars.append({"id": "properties", "value": 20 * passed / tested, "max": 20})
         if fault:
             pillars.append(fault)
         pillars.append({"id": "journeys", "value": missions + console, "max": 15})
@@ -202,15 +234,16 @@ def score_report(data, *, journal_metrics=None):
         return {"note": note, "raw": raw if has_evidence else None, "level": level, "provisional": provisional,
                 "cap": cap, "pillars": pillars if has_evidence else [], "penalty": penalty}
 
-    result = calculate(items, properties)
-    repairable = {item["id"] for item in items if item["stage"] == "proven"}
-    if repairable:
-        projected_items = [dict(item, repair="complete", stage="fixed", factor=0.15) if item["id"] in repairable else item for item in items]
-        # Only a failing property is projected as fixed: an untested one stays untested and a passing one
-        # stays passed, so the projection never scores below the current note.
-        projected_properties = [dict(prop, statut="fixed") if str(prop.get("constat")) in repairable
-                                and property_status(prop.get("statut")) == "failed" else prop for prop in properties]
-        projected = calculate(projected_items, projected_properties)
+    result = calculate(items, property_counts["fixed"])
+    if any(item["stage"] == "proven" for item in items):
+        ids = Counter(item["id"] for item in items)
+        repairable = {item["id"] for item, finding in zip(items, findings)
+                      if item["stage"] == "proven" and ids[item["id"]] == 1 and _reference(finding.get("id")) is not None}
+        projected_items = [dict(item, repair="complete", stage="fixed", factor=0.15)
+                           if item["stage"] == "proven" else item for item in items]
+        # An ambiguous reference must not grant a projected property pass.
+        additional_fixes = sum(state == "failed" and ref in repairable for state, ref in properties)
+        projected = calculate(projected_items, property_counts["fixed"] + additional_fixes)
         result["after_fix"] = {key: projected[key] for key in ("note", "raw", "cap")}
         result["after_fix"]["projected"] = True
     return result
