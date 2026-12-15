@@ -1,6 +1,6 @@
 """Read-only change planning, evidence-based coverage and reviewable finding groups."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import deepcopy
 from fnmatch import fnmatchcase
 import hashlib
@@ -90,32 +90,48 @@ def mappings(data):
     return entries
 
 
+def _route_index(routes):
+    by_token = defaultdict(set)
+    for target in routes:
+        for part in re.split(r"[/?:&.\-_]", target):
+            if len(part) >= 3:
+                by_token[part.lower()].add(target)
+    return by_token
+
+
 def plan_changes(repo, base, map_data, rules=None, all_routes=False):
     routes = known_routes(map_data)
     entries = mappings(rules if rules is not None else map_data)
     revision, changes = changed_files(repo, base)
     suggestions = {}
     unmapped = []
+    by_token = None
     for change in changes:
-        explicit = []
+        explicit = False
         for entry in entries:
             matching = [path for path in change["paths"] if any(fnmatchcase(path, pattern) for pattern in entry["paths"])]
             if matching:
+                explicit = True
                 for target in entry["routes"]:
-                    explicit.append(target)
                     suggestions.setdefault(target, []).append({"files": matching, "confidence": "explicit",
                         "reason": entry.get("reason") or "Matched a user-supplied file-to-route mapping"})
         if explicit:
             continue
         # A route-name match is only a weak suggestion, never an inferred dependency graph.
-        hints = []
-        for target in routes:
-            tokens = {part.lower() for part in re.split(r"[/?:&.\-_]", target) if len(part) >= 3 and part != "id"}
-            matching = [path for path in change["paths"] if tokens & set(re.split(r"[/\.\-_]", path.lower()))]
-            if matching:
-                hints.append(target)
-                suggestions.setdefault(target, []).append({"files": matching, "confidence": "low",
-                    "reason": "A route name occurs in a changed path; dependency is unverified"})
+        if by_token is None:
+            by_token = _route_index(routes)
+        files = defaultdict(list)
+        for path in change["paths"]:
+            # One hit per path even when several tokens match; retain both sides of renames.
+            hits = set()
+            for token in re.split(r"[/\.\-_]", path.lower()):
+                hits.update(by_token.get(token, ()))
+            for target in hits:
+                files[target].append(path)
+        hints = sorted(files)
+        for target in hints:
+            suggestions.setdefault(target, []).append({"files": files[target], "confidence": "low",
+                "reason": "A route name occurs in a changed path; dependency is unverified"})
         unmapped.append({**change, "suggested_routes": hints, "reason": "No explicit mapping covers this change"})
     if all_routes:
         for target in routes:
@@ -229,15 +245,17 @@ def candidate_basis(finding):
 def triage(data, overrides=None):
     findings = finding_list(data)
     ids = [str(f.get("id")) if f.get("id") is not None else f"entry-{i + 1}" for i, f in enumerate(findings)]
-    if len(set(ids)) != len(ids) or any(not key for key in ids):
+    known = set(ids)
+    if len(known) != len(ids) or "" in known:
         raise ValueError("Finding IDs must be unique; assign IDs before grouping")
     overrides = overrides or {}
     if not isinstance(overrides, dict):
         raise ValueError("Overrides must be an object")
     split = overrides.get("split", [])
     manual = overrides.get("groups", [])
-    if not isinstance(split, list) or any(key not in ids for key in split):
+    if not isinstance(split, list) or any(not isinstance(key, str) or key not in known for key in split):
         raise ValueError("Split entries must name existing finding IDs")
+    split = set(split)
     if not isinstance(manual, list):
         raise ValueError("Override groups must be a list")
     assigned = {}
@@ -252,7 +270,7 @@ def triage(data, overrides=None):
         if not isinstance(members, list) or len(members) < 2:
             raise ValueError("An override group needs at least two member IDs")
         for member in members:
-            if member not in ids or member in assigned or member in split:
+            if not isinstance(member, str) or member not in known or member in assigned or member in split:
                 raise ValueError(f"Unknown, repeated or split group member: {member}")
             assigned[member] = group["id"]
     buckets = {}

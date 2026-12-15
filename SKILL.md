@@ -75,7 +75,8 @@ Import actual coordinator and worker usage when the host exposes it. Otherwise
 report token/cost data as unavailable; never estimate it from actions or time.
 For audits, a token limit blocks work when complete measurements are absent or
 older than 30 seconds. For free exploration, check host limits with `usage`
-before each batch as described in the integrations guide.
+before each batch as described in the integrations guide. Reaching the cost limit
+stops the next batch; display rounding never changes that decision.
 
 On user stop or budget exhaustion, stop scheduling, interrupt active host agents
 where supported and finish a partial report. Active host requests may still use
@@ -95,7 +96,8 @@ Cover the business journey before the random users and the audit queue: map its 
 and modes, then have directed testers play the matrix of [docs/journey.md](docs/journey.md).
 The random draw and the generic check catalog take the time that remains; an audit that
 never played the matrix has not tested the product. During the matrix, do not reproduce a
-finding by hand; afterwards, three trials and a control at most.
+finding by hand; afterwards, three trials and a control at most. A matrix with
+trial evidence that contradicts its counters stays inconclusive.
 
 Users act only through `python -m chaosfolk.user --key KEY ...`, the command written in
 their sheet. It refuses every leader command, and the engine refuses an action whose key
